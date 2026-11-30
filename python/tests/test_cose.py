@@ -2514,3 +2514,22 @@ def test_cbor_shared_reference_cycle_in_headers_raises_cose_structure_error():
     cyclic_map["self"] = cbor2.CBORTag(9999, cyclic_map)
     with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
         _reject_cbor_sentinels(cyclic_map, what="unprotected header")
+
+
+@require_pq
+@pytest.mark.parametrize("profile", ["standard", "post-quantum"])
+@pytest.mark.parametrize(
+    "keep", [ALG_ED25519, ALG_ML_DSA_65], ids=["ml-dsa-removed", "ed25519-removed"]
+)
+def test_hybrid_with_one_signer_removed_is_a_downgrade(pq_backend, profile, keep):
+    kp = generate_hybrid()
+    signed = sign_cose_sign_hybrid(base_manifest(crypto_profile=profile), kp)
+    trusted = {
+        kp.ed25519.key_id: kp.ed25519.public_b64url(),
+        kp.ml_dsa65.key_id: kp.ml_dsa65.public_b64url(),
+    }
+    assert verify_cose_manifest(signed, trusted).verified is True
+    tag, body = parts(signed)
+    body[3] = [e for e in body[3] if cbor2.loads(e[0])[HDR_ALG] == keep]
+    with pytest.raises(CoseDowngradeError, match="exactly two signers"):
+        verify_cose_manifest(rebuild(tag, body), trusted)

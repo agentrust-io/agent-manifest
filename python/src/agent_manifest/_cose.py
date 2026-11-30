@@ -147,6 +147,12 @@ PROFILE_REQUIRED_ALGORITHMS: dict[str, frozenset[int]] = {
     "post-quantum": frozenset({ALG_ML_DSA_65}),
 }
 
+# The signers of a COSE_Sign, by family (envelope spec section 2: "exactly two
+# signers when the issuer signs with both Ed25519 and ML-DSA-65"). An
+# Ed25519-only issuer uses COSE_Sign1, so a COSE_Sign with one entry is a
+# hybrid with a signer removed, whatever the declared profile.
+HYBRID_FAMILIES: frozenset[str] = frozenset({"ed25519", ALG_NAMES[ALG_ML_DSA_65]})
+
 
 class CoseError(ValueError):
     """Base class for every COSE envelope rejection."""
@@ -1126,6 +1132,14 @@ def _appraise(
                     ),
                     signature,
                 )
+            )
+        if seen_algorithms != HYBRID_FAMILIES:
+            # Removing one entry of a hybrid leaves a valid signature, so no
+            # signature check can see it: only the entry count can.
+            present = ", ".join(sorted(seen_algorithms))
+            raise CoseDowngradeError(
+                "COSE_Sign must carry exactly two signers, Ed25519 and "
+                f"ML-DSA-65; this one carries {present}"
             )
 
     algorithms = tuple(alg for alg, _, _, _ in entries)
