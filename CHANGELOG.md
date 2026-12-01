@@ -7,6 +7,12 @@
 - **[SDK]** Reject the cbor2 5.x break-marker singleton in COSE headers,
   including the decode-only and signature-verification paths. Valid envelopes
   retain their existing signature and digest semantics.
+- **[SDK]** `verify_cose_manifest()` now rejects a hybrid `COSE_Sign` that
+  does not carry both the Ed25519 and ML-DSA-65 signer entries, regardless
+  of the declared `crypto_profile`. Previously, removing either signer from
+  a valid hybrid envelope could leave the other signature verifying and the
+  manifest accepted as if nothing were missing. Single-algorithm
+  `COSE_Sign1` envelopes are unaffected.
 
 - **[SDK]** Enforce the existing Level 2+ memory drift-policy restriction: log-only produces a mismatch, while Levels 0 and 1 retain their existing behavior. Fixes #569.
 - **[SDK]** Return a structured mismatch when an attestation manifest pre-image cannot be canonicalized under RFC 8785, while preserving independent transparency appraisal. Fixes #568.

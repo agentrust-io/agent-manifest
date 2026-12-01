@@ -147,6 +147,12 @@ PROFILE_REQUIRED_ALGORITHMS: dict[str, frozenset[int]] = {
     "post-quantum": frozenset({ALG_ML_DSA_65}),
 }
 
+# The signers of a COSE_Sign, by family (envelope spec section 2: "exactly two
+# signers when the issuer signs with both Ed25519 and ML-DSA-65"). An
+# Ed25519-only issuer uses COSE_Sign1, so a COSE_Sign with one entry is a
+# hybrid with a signer removed, whatever the declared profile.
+HYBRID_FAMILIES: frozenset[str] = frozenset({"ed25519", ALG_NAMES[ALG_ML_DSA_65]})
+
 
 class CoseError(ValueError):
     """Base class for every COSE envelope rejection."""
@@ -171,7 +177,8 @@ class CoseVersionError(CoseError):
 
 
 class CoseDowngradeError(CoseError):
-    """The signed ``crypto_profile`` requires more than ``alg`` provides."""
+    """A ``COSE_Sign`` omits a required hybrid signer, or the signed
+    ``crypto_profile`` requires more than ``alg`` provides."""
 
 
 class CoseKeyError(CoseError):
@@ -586,6 +593,23 @@ def _algorithm_family(alg: int) -> str:
     return "ed25519" if alg in ED25519_ALGORITHMS else ALG_NAMES.get(alg, str(alg))
 
 
+def _require_known_algorithm(alg: int) -> None:
+    """Reject an algorithm code point this profile does not register.
+
+    Call this on a raw ``alg`` before anything derives meaning from it -
+    the family used by the hybrid entry-count check, or the key-type
+    dispatch in verification. An unrecognized code point is then reported
+    as the structural problem it is (``CoseStructureError``), rather than
+    being collapsed into its own one-off "family" by a set comparison and
+    misreported as a downgrade.
+    """
+    if alg not in ALG_NAMES:
+        raise CoseStructureError(
+            f"unknown alg code point {alg}; this profile registers "
+            f"{ALG_EDDSA} (EdDSA) and {ALG_ML_DSA_65} (ML-DSA-65)"
+        )
+
+
 def _plain(value: Any) -> Any:
     """Convert a CBOR-decoded value into plain dicts and lists.
 
@@ -985,11 +1009,7 @@ def _verify_one(
 ) -> CoseSignature:
     key_id = kid.hex()
     entry = CoseSignature(algorithm=alg, key_id=key_id, verified=False)
-    if alg not in ALG_NAMES:
-        raise CoseStructureError(
-            f"unknown alg code point {alg}; this profile registers "
-            f"{ALG_EDDSA} (EdDSA) and {ALG_ML_DSA_65} (ML-DSA-65)"
-        )
+    _require_known_algorithm(alg)
     if not isinstance(signature, bytes):
         raise CoseStructureError("signature must be a byte string")
     if not trusted_keys:
@@ -1043,7 +1063,9 @@ def verify_cose_manifest(
         CoseStructureError: Malformed envelope, bad header, unknown crit,
             unknown algorithm, or a payload that is not manifest JSON.
         CoseVersionError: The payload is not a version 0.2 manifest.
-        CoseDowngradeError: ``crypto_profile`` requires more than ``alg`` gives.
+        CoseDowngradeError: A ``COSE_Sign`` does not carry both required
+            hybrid signer families, or ``crypto_profile`` requires more
+            than ``alg`` gives.
         CoseKeyError: A ``kid`` is absent from *trusted_keys*.
         ValueError: A trusted key is the wrong length for its algorithm.
         cryptography.exceptions.InvalidSignature: A signature did not verify.
@@ -1109,6 +1131,11 @@ def _appraise(
             _check_crit(sign_header, what=what)
             _check_unprotected_has_no_alg(sign_unprotected)
             alg, kid = _read_alg_and_kid(sign_header, what=what)
+            # Before anything reasons about *family*, reject a code point
+            # this profile does not register at all - otherwise an unknown
+            # alg becomes its own one-member "family" below and gets
+            # reported as a missing hybrid signer instead of what it is.
+            _require_known_algorithm(alg)
             family = _algorithm_family(alg)
             if family in seen_algorithms:
                 # Two entries for one algorithm cannot make a hybrid signature
@@ -1130,6 +1157,14 @@ def _appraise(
                     ),
                     signature,
                 )
+            )
+        if seen_algorithms != HYBRID_FAMILIES:
+            # Removing one entry of a hybrid leaves a valid signature, so no
+            # signature check can see it: only the entry count can.
+            present = ", ".join(sorted(seen_algorithms))
+            raise CoseDowngradeError(
+                "COSE_Sign must carry exactly two signers, Ed25519 and "
+                f"ML-DSA-65; this one carries {present}"
             )
 
     algorithms = tuple(alg for alg, _, _, _ in entries)

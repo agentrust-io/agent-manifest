@@ -822,6 +822,29 @@ def test_unknown_alg_code_point_is_rejected():
         verify_cose_manifest(rebuild(tag, body), TRUSTED_KEYS)
 
 
+@require_pq
+def test_unknown_alg_code_point_in_a_cose_sign_entry_is_rejected(pq_backend):
+    """An unrecognized alg in one hybrid entry is a structural problem,
+    not a one-member "family" that the entry-count check should instead
+    report as a missing signer."""
+    kp = generate_hybrid()
+    signed = sign_cose_sign_hybrid(base_manifest(crypto_profile="standard"), kp)
+    tag, body = parts(signed)
+    entries = list(body[3])
+    entry = list(entries[0])
+    header = cbor2.loads(entry[0])
+    header[HDR_ALG] = -7  # ES256, not registered by this profile
+    entry[0] = cbor2.dumps(header, canonical=True)
+    entries[0] = entry
+    body[3] = entries
+    trusted = {
+        kp.ed25519.key_id: kp.ed25519.public_b64url(),
+        kp.ml_dsa65.key_id: kp.ml_dsa65.public_b64url(),
+    }
+    with pytest.raises(CoseStructureError, match="unknown alg"):
+        verify_cose_manifest(rebuild(tag, body), trusted)
+
+
 def test_unknown_kid_is_rejected():
     other = generate_ed25519()
     signed = sign_cose_sign1(base_manifest(), other)
@@ -2562,3 +2585,38 @@ def test_cbor_shared_reference_cycle_in_headers_raises_cose_structure_error():
     cyclic_map["self"] = cbor2.CBORTag(9999, cyclic_map)
     with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
         _reject_cbor_sentinels(cyclic_map, what="unprotected header")
+
+
+@require_pq
+@pytest.mark.parametrize("profile", ["standard", "post-quantum"])
+@pytest.mark.parametrize(
+    "keep", [ALG_ED25519, ALG_ML_DSA_65], ids=["ml-dsa-removed", "ed25519-removed"]
+)
+def test_hybrid_with_one_signer_removed_is_a_downgrade(pq_backend, profile, keep):
+    kp = generate_hybrid()
+    signed = sign_cose_sign_hybrid(base_manifest(crypto_profile=profile), kp)
+    trusted = {
+        kp.ed25519.key_id: kp.ed25519.public_b64url(),
+        kp.ml_dsa65.key_id: kp.ml_dsa65.public_b64url(),
+    }
+    assert verify_cose_manifest(signed, trusted).verified is True
+
+    tag, body = parts(signed)
+    assert len(body[3]) == 2
+    body[3] = [entry for entry in body[3] if cbor2.loads(entry[0])[HDR_ALG] == keep]
+    assert len(body[3]) == 1
+    stripped = rebuild(tag, body)
+
+    # The keyed verification path.
+    with pytest.raises(CoseDowngradeError, match="exactly two signers"):
+        verify_cose_manifest(stripped, trusted)
+
+    # The no-key structural-only path - same _appraise(), no trusted_keys.
+    with pytest.raises(CoseDowngradeError, match="exactly two signers"):
+        decode_cose_manifest(stripped)
+
+    # The full engine: a stripped hybrid envelope must not reach a
+    # successful verdict through verify_manifest() either.
+    ctx = base_context(trusted_keys=trusted)
+    result = verify_manifest(stripped, ctx, store())
+    assert result.result == OverallResult.MISMATCH
