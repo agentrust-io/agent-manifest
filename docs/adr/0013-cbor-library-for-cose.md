@@ -85,10 +85,18 @@ It runs outside the pytest suite, in its own environment, for a reason that rein
 ## Consequences
 
 - The SDK's runtime dependencies become `pydantic`, `cryptography`, `cbor2`. The crypto surface is unchanged: no new signature implementation enters the closure.
-- The pin is `>=5.6,<7`, and both ends are exercised by CI-visible tests. Widening it to 7.x needs a fresh look at the two majors' decode types, not just a green suite on whichever version happens to resolve.
+- The pin is `>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2` (updated from the original `>=5.6,<7`; see "Version floor update" below), and both ends are exercised by CI-visible tests. Widening it to 7.x needs a fresh look at the two majors' decode types, not just a green suite on whichever version happens to resolve.
 - When a COSE library does ship RFC 9964 code points, revisiting this is cheap. The envelope is behind `_cose.py`, and the wire format is pinned by conformance vectors rather than by an implementation, so a swap would be a refactor rather than a migration.
 - The SDK owns its `Sig_structure` construction and must keep it correct against RFC 9052 section 4.4. The phase 3 vectors are what hold that: an implementation in another language, using a COSE library, must produce identical bytes.
 - Two of the four open items in section 9 of the envelope specification are now closed. The other two (the negative conformance vectors, and whether the two string labels become IANA integer labels before v1.0) remain open and belong to phase 3 and the v1.0 work respectively.
+
+## Version floor update (2026-12)
+
+Four `cbor2` decoder DoS advisories fall inside the original `>=5.6,<7` range: GHSA-3c37-wwvx-h642 / CVE-2026-26209, GHSA-55vx-2phh-7grr, GHSA-6rgc-8hxm-rj7p, and GHSA-p6xp-9h6j-r278.
+
+A bare `>=6.2.1` floor would clear the first three, but `manylinux_2_17` only ever gets a 5.x wheel, and `5.9.0` is the last 5.x release ever published - so a `>=6.2.1`-only constraint would break that platform. Instead the dependency excludes the specific bad 6.x releases, which keeps `manylinux_2_17` on `5.9.0` and everything else on the latest 6.x.
+
+**Does not close GHSA-p6xp-9h6j-r278** (bignum hash-collision CPU DoS). Its "fix" only added an opt-in `strict_hashable_types` parameter - default decoding is still quadratic on `5.9.0` through `6.3.0` alike. That flag can't be used here since every COSE header is keyed by small integers, which it rejects. Needs a decode-time/size budget in `_cose.py`, tracked separately.
 
 ## References
 

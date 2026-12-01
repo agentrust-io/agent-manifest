@@ -4,7 +4,10 @@
 #     --python-version 3.11 -o requirements/server.txt
 pydantic>=2.7,<3
 cryptography>=42,<51
-cbor2>=5.6,<7
+# cbor2: see requirements/dev.in for why this excludes 6.0.0-6.2.0 rather
+# than just raising the floor, and why it still does not close the
+# hash-collision CPU DoS (GHSA-p6xp-9h6j-r278).
+cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2
 fastapi>=0.111
 uvicorn[standard]>=0.29
 httpx>=0.27

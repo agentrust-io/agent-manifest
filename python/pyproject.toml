@@ -33,7 +33,19 @@ dependencies = [
   # COSE envelope for manifest version 0.2 (ADR-0011, ADR-0013). Serialization
   # only - the COSE structures are built in _cose.py and every signature stays
   # on cryptography (and optionally the liboqs bindings for ML-DSA-65).
-  "cbor2>=5.6,<7",
+  #
+  # Excludes cbor2 versions with known decoder DoS bugs: 5.6.0-5.8.0 and
+  # 6.0.0-6.1.5 (GHSA-3c37-wwvx-h642, GHSA-55vx-2phh-7grr), 6.0.0-6.2.0
+  # (GHSA-6rgc-8hxm-rj7p). We exclude versions one by one instead of just
+  # raising the floor to 6.2.1 because manylinux_2_17 has no cbor2 6.x wheel
+  # (ADR-0013) - 5.9.0 is the only safe 5.x release, so it has to stay
+  # resolvable there; everywhere else this resolves to the latest 6.x.
+  #
+  # Does NOT fix GHSA-p6xp-9h6j-r278 (hash-collision CPU DoS) - still
+  # quadratic by default through 6.3.0, and the upstream fix
+  # (strict_hashable_types) can't be used since COSE headers use integer
+  # keys. Needs a decode-size budget in _cose.py; tracked separately.
+  "cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2",
 ]
 
 [project.optional-dependencies]

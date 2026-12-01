@@ -4,6 +4,25 @@
 
 ### Security
 
+- **[SDK][deps]** Excluded the `cbor2` releases with known decoder DoS bugs:
+  `5.6.0`-`5.8.0` (GHSA-3c37-wwvx-h642 / CVE-2026-26209), `6.0.0`-`6.1.5`
+  (GHSA-55vx-2phh-7grr), and `6.0.0`-`6.2.0` (GHSA-6rgc-8hxm-rj7p). The new
+  constraint (`cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2`)
+  excludes the bad versions one by one instead of raising the floor to
+  `6.2.1`, because `manylinux_2_17` only ever gets 5.x wheels (ADR-0013) and
+  `5.9.0` is the only safe one. Lockfiles are regenerated and now pin
+  `cbor2==6.3.0` everywhere else.
+
+  Not fixed: GHSA-p6xp-9h6j-r278, a bignum hash-collision CPU DoS. Confirmed
+  it's still quadratic by default on every version up to `6.3.0`; the fix
+  (`strict_hashable_types=True`) can't be used here since COSE headers are
+  keyed by integers. Needs a decode-size budget in `_cose.py`, tracked
+  separately.
+
+  Also fixes 3 `test_cose.py` assertions that were too narrow to match
+  cbor2 6.2+'s error message for a stray break byte - same rejection, same
+  `CoseError`, just a different message depending on cbor2's version.
+
 - **[SDK]** `verify_cose_manifest()` now rejects a hybrid `COSE_Sign` that
   does not carry both the Ed25519 and ML-DSA-65 signer entries, regardless
   of the declared `crypto_profile`. Previously, removing either signer from
