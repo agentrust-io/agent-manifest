@@ -693,7 +693,61 @@ def _reject_cbor_sentinels(
             _active.remove(obj_id)
 
 
+#: Max size, in bytes, for a single CBOR document this module decodes (the
+#: outer COSE envelope, or a protected header on its own). Checked before
+#: decoding - same "refuse the work before doing it" idea as
+#: ``_MAX_PAYLOAD_NESTING`` above.
+#:
+#: Mitigates GHSA-p6xp-9h6j-r278: a map keyed by hash-colliding bignums
+#: makes cbor2's own key insertion quadratic (a crafted 1 MiB map costs
+#: ~29s CPU, on every cbor2 version we checked). This only caps the cost,
+#: it doesn't remove it - same limit our HTTP layer already lives with
+#: (``MAX_VERIFY_BODY_BYTES`` in ``_verify.py``), just applied here too for
+#: callers that use this module directly. The real fix, cbor2's
+#: ``strict_hashable_types=True``, isn't an option: it rejects non-str/bytes
+#: map keys, and COSE headers (``alg``, ``kid``, ``crit``) are keyed by int.
+_MAX_CBOR_DOCUMENT_BYTES = 1 << 20  # 1 MiB, matches MAX_VERIFY_BODY_BYTES
+
+#: Max size for a COSE protected header on its own. A real one is a
+#: handful of int-keyed fields, so a few KiB is already generous.
+_MAX_PROTECTED_HEADER_BYTES = 4096
+
+
+def _reject_value_sharing(item: Any, immutable: bool) -> Any:
+    """Reject CBOR tags 28/29 (value sharing) - COSE never uses them.
+
+    Wired in as a semantic-decoder override, so this fires before cbor2
+    does any backreference bookkeeping.
+
+    This is GHSA-55vx-2phh-7grr. Found two ways to abuse it by hand: a
+    chain of shareable markers that each reference the previous one twice
+    blows up to an exponential number of nodes once materialized (~100
+    levels, under 1KB on the wire, never returns), and a flat chain of
+    single references costs a fresh copy of the chain so far each time,
+    so it's quadratic instead - still bad at a few hundred KB. Reproduced
+    both on cbor2 5.9.0 and 6.3.0 alike, so this is fixed here rather than
+    relying on whichever cbor2 version ends up installed.
+
+    Only kicks in where cbor2 supports ``semantic_decoders`` (>=6.0, see
+    ``_new_decoder``). cbor2 5.x has no such hook, so the manylinux_2_17
+    wheel (ADR-0013) doesn't get this specific defense - the size cap
+    above still catches the chain variant there, just not the small
+    exponential one. Known gap, tracked separately.
+    """
+    raise cbor2.CBORDecodeError(
+        "CBOR value-sharing (tag 28 or 29) is not permitted in a COSE object"
+    )
+
+
 def _new_decoder(stream: io.BytesIO) -> cbor2.CBORDecoder:
+    try:
+        return cbor2.CBORDecoder(
+            stream,
+            read_size=1,
+            semantic_decoders={28: _reject_value_sharing, 29: _reject_value_sharing},
+        )
+    except TypeError:
+        pass
     try:
         return cbor2.CBORDecoder(stream, read_size=1)
     except TypeError:  # cbor2 < 5.8
@@ -712,6 +766,11 @@ def _decode_tagged(cose_bytes: bytes) -> tuple[int, list[Any]]:
     if not isinstance(cose_bytes, (bytes, bytearray)):
         raise CoseStructureError(
             f"COSE object must be bytes, got {type(cose_bytes).__name__}"
+        )
+    if len(cose_bytes) > _MAX_CBOR_DOCUMENT_BYTES:
+        raise CoseStructureError(
+            f"COSE object is {len(cose_bytes)} bytes, above the "
+            f"{_MAX_CBOR_DOCUMENT_BYTES}-byte limit"
         )
     stream = io.BytesIO(bytes(cose_bytes))
     try:
@@ -779,6 +838,11 @@ def _decode_protected(protected: bytes, *, what: str) -> dict[Any, Any]:
         # A zero-length protected header is legal CBOR in COSE generally, but
         # this profile requires parameters in it, so it is always a rejection.
         raise CoseStructureError(f"{what} protected header is empty")
+    if len(protected) > _MAX_PROTECTED_HEADER_BYTES:
+        raise CoseStructureError(
+            f"{what} protected header is {len(protected)} bytes, above the "
+            f"{_MAX_PROTECTED_HEADER_BYTES}-byte limit"
+        )
     stream = io.BytesIO(bytes(protected))
     try:
         header = _new_decoder(stream).decode()
