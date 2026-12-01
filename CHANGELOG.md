@@ -5,19 +5,23 @@
 ### Security
 
 - **[SDK][deps]** Excluded the `cbor2` releases with known decoder DoS bugs:
-  `5.6.0`-`5.8.0` (GHSA-3c37-wwvx-h642 / CVE-2026-26209), `6.0.0`-`6.1.5`
-  (GHSA-55vx-2phh-7grr), and `6.0.0`-`6.2.0` (GHSA-6rgc-8hxm-rj7p). The new
-  constraint (`cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2`)
+  GHSA-3c37-wwvx-h642 (fixed `5.9.0`), GHSA-55vx-2phh-7grr (fixed `6.2.0`),
+  GHSA-6rgc-8hxm-rj7p (fixed `6.2.1`). The new constraint
+  (`cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2`)
   excludes the bad versions one by one instead of raising the floor to
   `6.2.1`, because `manylinux_2_17` only ever gets 5.x wheels (ADR-0013) and
-  `5.9.0` is the only safe one. Lockfiles are regenerated and now pin
-  `cbor2==6.3.0` everywhere else.
+  `5.9.0` is the last one. That fallback holds at the `pyproject.toml`
+  specifier level (verified by resolving it directly against the
+  `manylinux_2_17` platform) - our own `requirements/*.txt` lockfiles pin a
+  single `cbor2==6.3.0` since CI only runs on glibc new enough for it.
 
-  Not fixed: GHSA-p6xp-9h6j-r278, a bignum hash-collision CPU DoS. Confirmed
-  it's still quadratic by default on every version up to `6.3.0`; the fix
-  (`strict_hashable_types=True`) can't be used here since COSE headers are
-  keyed by integers. Needs a decode-size budget in `_cose.py`, tracked
-  separately.
+  Not fully fixed: GHSA-p6xp-9h6j-r278 (hash-collision CPU DoS) is still
+  quadratic by default through `6.3.0`, and `strict_hashable_types=True`
+  can't be used since COSE headers are keyed by integers. We also
+  reproduced a decode-time hang via GHSA-55vx-2phh-7grr's shared-reference
+  tags (28/29) used as a map key, on `5.9.0` **and** `6.3.0` alike - no
+  version in this range is safe from it. Both need a decode-size/time
+  budget in `_cose.py`, tracked separately.
 
   Also fixes 3 `test_cose.py` assertions that were too narrow to match
   cbor2 6.2+'s error message for a stray break byte - same rejection, same
