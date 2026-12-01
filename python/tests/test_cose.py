@@ -823,6 +823,29 @@ def test_unknown_alg_code_point_is_rejected():
         verify_cose_manifest(rebuild(tag, body), TRUSTED_KEYS)
 
 
+@require_pq
+def test_unknown_alg_code_point_in_a_cose_sign_entry_is_rejected(pq_backend):
+    """An unrecognized alg in one hybrid entry is a structural problem,
+    not a one-member "family" that the entry-count check should instead
+    report as a missing signer."""
+    kp = generate_hybrid()
+    signed = sign_cose_sign_hybrid(base_manifest(crypto_profile="standard"), kp)
+    tag, body = parts(signed)
+    entries = list(body[3])
+    entry = list(entries[0])
+    header = cbor2.loads(entry[0])
+    header[HDR_ALG] = -7  # ES256, not registered by this profile
+    entry[0] = cbor2.dumps(header, canonical=True)
+    entries[0] = entry
+    body[3] = entries
+    trusted = {
+        kp.ed25519.key_id: kp.ed25519.public_b64url(),
+        kp.ml_dsa65.key_id: kp.ml_dsa65.public_b64url(),
+    }
+    with pytest.raises(CoseStructureError, match="unknown alg"):
+        verify_cose_manifest(rebuild(tag, body), trusted)
+
+
 def test_unknown_kid_is_rejected():
     other = generate_ed25519()
     signed = sign_cose_sign1(base_manifest(), other)
@@ -2529,7 +2552,23 @@ def test_hybrid_with_one_signer_removed_is_a_downgrade(pq_backend, profile, keep
         kp.ml_dsa65.key_id: kp.ml_dsa65.public_b64url(),
     }
     assert verify_cose_manifest(signed, trusted).verified is True
+
     tag, body = parts(signed)
-    body[3] = [e for e in body[3] if cbor2.loads(e[0])[HDR_ALG] == keep]
+    assert len(body[3]) == 2
+    body[3] = [entry for entry in body[3] if cbor2.loads(entry[0])[HDR_ALG] == keep]
+    assert len(body[3]) == 1
+    stripped = rebuild(tag, body)
+
+    # The keyed verification path.
     with pytest.raises(CoseDowngradeError, match="exactly two signers"):
-        verify_cose_manifest(rebuild(tag, body), trusted)
+        verify_cose_manifest(stripped, trusted)
+
+    # The no-key structural-only path - same _appraise(), no trusted_keys.
+    with pytest.raises(CoseDowngradeError, match="exactly two signers"):
+        decode_cose_manifest(stripped)
+
+    # The full engine: a stripped hybrid envelope must not reach a
+    # successful verdict through verify_manifest() either.
+    ctx = base_context(trusted_keys=trusted)
+    result = verify_manifest(stripped, ctx, store())
+    assert result.result == OverallResult.MISMATCH
