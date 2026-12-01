@@ -94,7 +94,18 @@ It runs outside the pytest suite, in its own environment, for a reason that rein
 
 Four `cbor2` decoder DoS advisories fall inside the original `>=5.6,<7` range: GHSA-3c37-wwvx-h642 / CVE-2026-26209, GHSA-55vx-2phh-7grr, GHSA-6rgc-8hxm-rj7p, and GHSA-p6xp-9h6j-r278.
 
-A bare `>=6.2.1` floor would clear the first three, but `manylinux_2_17` only ever gets a 5.x wheel, and `5.9.0` is the last 5.x release ever published - so a `>=6.2.1`-only constraint would break that platform. Instead the dependency excludes the specific bad 6.x releases, which keeps `manylinux_2_17` on `5.9.0` and everything else on the latest 6.x. This is guaranteed at the `pyproject.toml` specifier level (checked by resolving it directly against `manylinux_2_17`). It's not what `requirements/*.txt` pin, though - those are this repo's own CI/dev lockfiles, scoped to the platforms CI actually runs (`ubuntu-latest`, `windows-latest`, `macos-latest` - none old-glibc), so they pin a single modern `cbor2` version. That also means CI never exercises the `5.9.0` path; the pip-resolution check above is the only verification it gets today.
+A bare `>=6.2.1` floor would clear the first three, but `manylinux_2_17` only ever gets a 5.x wheel, and `5.9.0` is the last 5.x release ever published - so a `>=6.2.1`-only constraint would break that platform. Instead the dependency excludes the specific bad 6.x releases, which keeps `manylinux_2_17` on `5.9.0` and everything else on the latest 6.x.
+
+This was checked for real, not just reasoned about: resolving the specifier against that exact platform does pick `5.9.0`, and that wheel was then installed and run, not just resolved -
+
+```
+pip download --no-deps --dest . --platform manylinux_2_17_x86_64 \
+  --python-version 311 --implementation cp --abi cp311 --only-binary=:all: \
+  "cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2"
+# -> cbor2-5.9.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+```
+
+installed into a real Python 3.11 venv and run against the SDK's own COSE test suite, which passed in full. It's not what `requirements/*.txt` pin, though - those are this repo's own CI/dev lockfiles, scoped to the platforms CI actually runs (`ubuntu-latest`, `windows-latest`, `macos-latest` - none old-glibc), so they pin a single modern `cbor2` version. That also means CI never runs this itself on every change; the command above is how to re-check it on demand until there's an old-glibc CI runner to automate it on.
 
 **Does not close GHSA-p6xp-9h6j-r278** (bignum hash-collision CPU DoS). Its "fix" only added an opt-in `strict_hashable_types` parameter - default decoding is still quadratic on `5.9.0` through `6.3.0` alike. That flag can't be used here since every COSE header is keyed by small integers, which it rejects.
 

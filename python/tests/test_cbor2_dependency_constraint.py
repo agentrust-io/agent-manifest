@@ -30,8 +30,11 @@ def _cbor2_specifier():
 
 
 @pytest.mark.parametrize(
+    # Every one of these is an actual released version (`pip index versions
+    # cbor2`) - no stand-in for a release that doesn't exist, so this can
+    # only pass by the real boundary being right, not by coincidence.
     "version",
-    ["5.9.0", "5.9.1", "6.2.1", "6.3.0", "6.9.9"],
+    ["5.9.0", "6.2.1", "6.3.0"],
 )
 def test_known_good_versions_are_allowed(version):
     assert _cbor2_specifier().contains(Version(version))
@@ -51,7 +54,9 @@ def test_known_good_versions_are_allowed(version):
         "6.2.0",
         "6.2.0.post1",
         "6.2.0.post2",
-        # Ceiling: a new major needs its own review (see ADR-0013).
+        # Ceiling: nothing here is released yet (6.3.0 is current latest),
+        # so this one stand-in is unavoidable - it exists only to prove the
+        # `<7` ceiling itself is enforced, not to claim 7.0.0 is unsafe.
         "7.0.0",
     ],
 )
