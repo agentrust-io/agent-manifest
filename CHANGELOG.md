@@ -4,6 +4,9 @@
 
 ### Security
 
+- **[SDK]** Reject the cbor2 5.x break-marker singleton in COSE headers,
+  including the decode-only and signature-verification paths. Valid envelopes
+  retain their existing signature and digest semantics.
 - **[SDK]** `verify_cose_manifest()` now rejects a hybrid `COSE_Sign` that
   does not carry both the Ed25519 and ML-DSA-65 signer entries, regardless
   of the declared `crypto_profile`. Previously, removing either signer from
