@@ -701,6 +701,8 @@ Section 3.2.7 binds the audit chain as a snapshot root at signing time. Decision
 
 A checkpoint binds `{audit_chain_root, tree_size, seq, observed_at, ttl_seconds}` (see `AuditCheckpointBinding`). The checkpoint signed into the manifest is `decision_trace.audit_chain_root` with `entry_count` as its `tree_size`, observed at `bound_at`. `seq` is a strictly monotonic checkpoint counter.
 
+`entry_count` remains optional in the Section 3.2.7 snapshot binding. An exact match between the signed and running roots needs no continuity proof. For a changed root, `entry_count` is the signing-time tree size; a size supplied only with later runtime evidence is not part of the signed checkpoint and cannot establish an `EXTENDED` result.
+
 ```json
 "audit_checkpoint": {
   "audit_chain_root": "sha256:<64-hex-chars>  -- REQUIRED",

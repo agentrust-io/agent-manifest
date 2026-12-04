@@ -19,6 +19,14 @@ from agent_manifest._audit_continuity import (
 )
 from agent_manifest._canonicalize import canonicalize
 from agent_manifest._merkle import MerkleTree
+from agent_manifest._signing import Ed25519Signer, generate_ed25519
+from agent_manifest._verify import (
+    FieldResult,
+    OverallResult,
+    RevocationStore,
+    VerificationContext,
+    verify_manifest,
+)
 
 UTC = timezone.utc
 
@@ -545,13 +553,25 @@ def _manifest_with_trace(root, entry_count, trace_type="hash-chained"):
 
 
 def _verify(manifest, context_kwargs):
-    from agent_manifest._verify import (
-        RevocationStore,
-        VerificationContext,
-        verify_manifest,
-    )
     return verify_manifest(manifest, VerificationContext(**context_kwargs),
                            RevocationStore())
+
+
+def _verify_signed(manifest, context_kwargs):
+    """Verify a real signature against an independently supplied issuer key."""
+    keypair = generate_ed25519()
+    issuer = "spiffe://trust.example/signing-authority"
+    manifest["issuer"] = issuer
+    manifest["signature"] = Ed25519Signer(keypair).sign(manifest)
+    context = {
+        "system_prompt_hash": "sha256:" + "a" * 64,
+        "policy_bundle_hash": "sha256:" + "b" * 64,
+        "model_version": "example-model-3",
+        "trusted_keys": {keypair.key_id: keypair.public_b64url()},
+        "trusted_key_issuers": {keypair.key_id: [issuer]},
+        **context_kwargs,
+    }
+    return verify_manifest(manifest, VerificationContext(**context), RevocationStore())
 
 
 def test_verify_manifest_reports_extended_for_a_proven_advance():
@@ -583,6 +603,62 @@ def test_verify_manifest_matches_an_unmoved_chain():
     from agent_manifest._verify import FieldResult
     result = _verify(_manifest_with_trace(CHAIN_2, 2), {"audit_chain_root": CHAIN_2})
     assert result.fields_verified.decision_trace == FieldResult.MATCH
+
+
+@pytest.mark.parametrize("root, trace_type", [
+    (CHAIN_2, "hash-chained"),
+    (MERKLE_2, "merkle-log"),
+])
+def test_signed_unmoved_chain_does_not_require_an_entry_count(root, trace_type):
+    manifest = _manifest_with_trace(root, 2, trace_type)
+    manifest["artifacts"]["decision_trace"].pop("entry_count")
+    result = _verify_signed(manifest, {"audit_chain_root": root})
+    assert result.signature_verified
+    assert result.fields_verified.decision_trace == FieldResult.MATCH
+    assert result.result == OverallResult.VALID
+
+
+@pytest.mark.parametrize("trace_type, signed_root, current_root", [
+    ("hash-chained", CHAIN_2, CHAIN_3),
+    ("merkle-log", MERKLE_2, MERKLE_3),
+])
+@pytest.mark.parametrize("include_signed_count", [False, True])
+def test_signed_grown_chain_uses_only_a_signed_entry_count(
+    trace_type, signed_root, current_root, include_signed_count,
+):
+    """A genuine append proof needs the checkpoint size bound by the issuer."""
+    leaves = _leaves(3)
+    evidence = {
+        "signed_tree_size": 2,
+        "current_tree_size": 3,
+        "signed_seq": 1,
+        "current_seq": 2,
+    }
+    if trace_type == "hash-chained":
+        evidence["appended_entry_leaves"] = [leaves[2].hex()]
+    else:
+        evidence["consistency_proof"] = [
+            node.hex() for node in _tree(leaves).consistency_proof(2)
+        ]
+    manifest = _manifest_with_trace(signed_root, 2, trace_type)
+    if not include_signed_count:
+        manifest["artifacts"]["decision_trace"].pop("entry_count")
+
+    result = _verify_signed(manifest, {
+        "audit_chain_root": current_root,
+        "audit_chain_continuity": evidence,
+    })
+
+    assert result.signature_verified
+    assert result.fields_verified.decision_trace == (
+        FieldResult.EXTENDED if include_signed_count else FieldResult.MISMATCH
+    )
+    assert result.result == (
+        OverallResult.VALID if include_signed_count else OverallResult.MISMATCH
+    )
+    assert bool([m for m in result.mismatch_details if m.field == "decision_trace"]) == (
+        not include_signed_count
+    )
 
 
 def test_continuity_anchored_at_a_size_the_issuer_never_signed_is_rejected():
