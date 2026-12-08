@@ -669,10 +669,10 @@ def _check_decision_trace(
         return FieldResult.MISMATCH
 
     signed_count = dt.get("entry_count")
-    if signed_count is None or signed_count != continuity.signed_tree_size:
-        # entry_count is the only size the issuer signed. Without it, or when
-        # the runtime reports a different signed size, the proof is being
-        # anchored at a position the manifest never committed to.
+    if type(signed_count) is not int or signed_count != continuity.signed_tree_size:
+        # entry_count is the only size the issuer signed. Without an exact
+        # integer, or when the runtime reports a different signed size, the
+        # proof is anchored at a position the manifest never committed to.
         mismatches.append(MismatchDetail(
             field="decision_trace",
             expected_hash=signed_root,
