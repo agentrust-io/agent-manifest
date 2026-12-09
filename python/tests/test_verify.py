@@ -1949,3 +1949,33 @@ def test_attestation_safe_integer_preserves_valid_appraisal(value):
     assert result.result == OverallResult.VALID
     assert result.attestation_verified is True
     assert result.mismatch_details == []
+
+
+@pytest.mark.parametrize("window_minutes", [15, 30, 59])
+def test_short_validity_window_with_nested_omission_is_rejected(window_minutes):
+    """Issue #593: expires_at < issued_at + 1h must fail even with nested omissions."""
+    issued = (NOW - timedelta(minutes=10)).replace(microsecond=0)
+    expires = issued + timedelta(minutes=window_minutes)
+    m = base_manifest(
+        issued_at=issued.isoformat().replace("+00:00", "Z"),
+        expires_at=expires.isoformat().replace("+00:00", "Z"),
+    )
+    result = verify_manifest(m, base_context(), store())
+    assert result.result == OverallResult.MISMATCH
+    assert any(
+        d.field == "validity.expires_at"
+        and "at least 1 hour after issued_at" in d.expected_hash
+        for d in result.mismatch_details
+    )
+
+
+def test_one_hour_validity_window_with_nested_omission_is_accepted():
+    issued = (NOW - timedelta(minutes=10)).replace(microsecond=0)
+    expires = issued + timedelta(hours=1)
+    m = base_manifest(
+        issued_at=issued.isoformat().replace("+00:00", "Z"),
+        expires_at=expires.isoformat().replace("+00:00", "Z"),
+    )
+    result = verify_manifest(m, base_context(), store())
+    assert result.result == OverallResult.VALID
+
