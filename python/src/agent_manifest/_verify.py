@@ -1784,10 +1784,16 @@ def verify_manifest(
     # A signature-only VALID means the manifest is authentic, not that the
     # running artifacts match what it bound (VERIFY-001).
     if unverified_bound:
+        suffix = (
+            "; VALID reflects signature only"
+            if result.result == OverallResult.VALID
+            else ""
+        )
         result.warnings.append(
             "artifact bindings NOT verified (no runtime hashes provided for "
             + ", ".join(sorted(unverified_bound))
-            + "); VALID reflects signature only"
+            + ")"
+            + suffix
         )
 
     return result
