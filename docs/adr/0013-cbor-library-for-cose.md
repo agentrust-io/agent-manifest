@@ -60,7 +60,7 @@ ADR-0011 asked for this dependency to be reviewed on maintenance, audit history,
 
 That is a real change in the SDK's build surface and an argument for the `<7` ceiling being a deliberate ceiling rather than routine caution. It does not change the decision: the alternative libraries depend on `cbor2` too and would inherit the same property while adding their own, so this is a cost of CBOR in Python, not a cost of this choice.
 
-**A behavioural difference between the two majors.** 5.x decodes the contents of a CBOR tag into `list` and `dict`; 6.x decodes them into `tuple` and an immutable mapping. Any implementation reading a COSE object through `cbor2` has to accept both, so `_cose.py` accepts either shape and normalizes the unprotected header once, and the test suite is run against 5.6.0 and 6.1.4.
+**A behavioural difference between the two majors.** 5.x decodes the contents of a CBOR tag into `list` and `dict`; 6.x decodes them into `tuple` and an immutable mapping. Any implementation reading a COSE object through `cbor2` has to accept both, so `_cose.py` accepts either shape and normalizes the unprotected header once. (Which specific versions this is actually tested against has moved since this was written - see "Version floor update" below.)
 
 ## Interoperability check
 
@@ -85,10 +85,31 @@ It runs outside the pytest suite, in its own environment, for a reason that rein
 ## Consequences
 
 - The SDK's runtime dependencies become `pydantic`, `cryptography`, `cbor2`. The crypto surface is unchanged: no new signature implementation enters the closure.
-- The pin is `>=5.6,<7`, and both ends are exercised by CI-visible tests. Widening it to 7.x needs a fresh look at the two majors' decode types, not just a green suite on whichever version happens to resolve.
+- The pin is `>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2` (updated from the original `>=5.6,<7`; see "Version floor update" below). Only the 6.x end is actually exercised by CI - the 5.9.0 fallback is checked by resolving the specifier, not by running the test suite under it (also explained below). Widening the pin to 7.x needs a fresh look at the two majors' decode types, not just a green suite on whichever version happens to resolve.
 - When a COSE library does ship RFC 9964 code points, revisiting this is cheap. The envelope is behind `_cose.py`, and the wire format is pinned by conformance vectors rather than by an implementation, so a swap would be a refactor rather than a migration.
 - The SDK owns its `Sig_structure` construction and must keep it correct against RFC 9052 section 4.4. The phase 3 vectors are what hold that: an implementation in another language, using a COSE library, must produce identical bytes.
 - Two of the four open items in section 9 of the envelope specification are now closed. The other two (the negative conformance vectors, and whether the two string labels become IANA integer labels before v1.0) remain open and belong to phase 3 and the v1.0 work respectively.
+
+## Version floor update (2026-12)
+
+Four `cbor2` decoder DoS advisories fall inside the original `>=5.6,<7` range: GHSA-3c37-wwvx-h642 / CVE-2026-26209, GHSA-55vx-2phh-7grr, GHSA-6rgc-8hxm-rj7p, and GHSA-p6xp-9h6j-r278.
+
+A bare `>=6.2.1` floor would clear the first three, but `manylinux_2_17` only ever gets a 5.x wheel, and `5.9.0` is the last 5.x release ever published - so a `>=6.2.1`-only constraint would break that platform. Instead the dependency excludes the specific bad 6.x releases, which keeps `manylinux_2_17` on `5.9.0` and everything else on the latest 6.x.
+
+This was checked for real, not just reasoned about: resolving the specifier against that exact platform does pick `5.9.0`, and that wheel was then installed and run, not just resolved -
+
+```
+pip download --no-deps --dest . --platform manylinux_2_17_x86_64 \
+  --python-version 311 --implementation cp --abi cp311 --only-binary=:all: \
+  "cbor2>=5.9,<7,!=6.0.0,!=6.0.1,!=6.1.0,!=6.1.1,!=6.1.2,!=6.1.3,!=6.1.4,!=6.1.5,!=6.2.0,!=6.2.0.post1,!=6.2.0.post2"
+# -> cbor2-5.9.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+```
+
+installed into a real Python 3.11 venv and run against the SDK's own COSE test suite, which passed in full. It's not what `requirements/*.txt` pin, though - those are this repo's own CI/dev lockfiles, scoped to the platforms CI actually runs (`ubuntu-latest`, `windows-latest`, `macos-latest` - none old-glibc), so they pin a single modern `cbor2` version. That also means CI never runs this itself on every change; the command above is how to re-check it on demand until there's an old-glibc CI runner to automate it on.
+
+**Does not close GHSA-p6xp-9h6j-r278** (bignum hash-collision CPU DoS). Its "fix" only added an opt-in `strict_hashable_types` parameter - default decoding is still quadratic on `5.9.0` through `6.3.0` alike. That flag can't be used here since every COSE header is keyed by small integers, which it rejects.
+
+We also reproduced a second decode-cost issue in the same family: a small CBOR document using shared-reference tags 28/29 (value sharing), built so it stays shallow enough to pass `max_depth`, but used as a map key so cbor2 must hash a deeply chained structure to insert it. This hangs on **both** `5.9.0` and `6.3.0` - cost grows worse than linearly with chain length. So no version in our supported range is actually safe from CBOR decode-cost DoS. Both issues need the same fix: a decode-time/size budget in `_cose.py`, independent of whatever `cbor2` version is pinned. Tracked as a separate piece of work.
 
 ## References
 
