@@ -625,8 +625,11 @@ def _plain(value: Any) -> Any:
     return value
 
 
-# cbor2 5.x exposes a dedicated singleton; 6.x may use a plain object.
-_CBOR_BREAK_MARKER = getattr(cbor2, "break_marker", object())
+# cbor2 5.x's pure-Python decoder keeps the singleton in _types rather
+# than exporting it; 6.x may use a plain object and has no _types module.
+_CBOR_BREAK_MARKER = getattr(
+    cbor2, "break_marker", getattr(getattr(cbor2, "_types", None), "break_marker", object())
+)
 
 
 def _reject_cbor_sentinels(
