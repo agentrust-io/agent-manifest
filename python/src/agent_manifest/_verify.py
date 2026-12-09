@@ -891,11 +891,15 @@ def verify_manifest(
         result.result = OverallResult.REVOKED
         return result
 
-    # --- Validity-window check (spec 5.3: issued_at <= now < expires_at)
+    # --- Validity-window check (spec 3.1 / 5.3: issued_at <= now < expires_at,
+    # and expires_at >= issued_at + 1 hour even when legacy nested omissions
+    # skipped Manifest._validate_expiry_window)
     issued_at = manifest.get("issued_at")
     expires_at = manifest.get("expires_at")
     if issued_at and expires_at:
         try:
+            from datetime import timedelta
+
             issued = _parse_timestamp(issued_at)
             exp = _parse_timestamp(expires_at)
             now = datetime.now(timezone.utc)
@@ -909,6 +913,14 @@ def verify_manifest(
                 return result
             if exp <= now:
                 result.result = OverallResult.EXPIRED
+                return result
+            if exp - issued < timedelta(hours=1):
+                result.result = OverallResult.MISMATCH
+                result.mismatch_details = [MismatchDetail(
+                    field="validity.expires_at",
+                    expected_hash="<expires_at at least 1 hour after issued_at>",
+                    actual_hash=f"<issued_at={issued_at} expires_at={expires_at}>",
+                )]
                 return result
         except (ValueError, AttributeError):
             # Fail closed. These strings are inside the signing pre-image, so an
