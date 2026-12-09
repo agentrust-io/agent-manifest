@@ -1152,3 +1152,149 @@ def test_cli_verify_authorized_issuer_requires_public_key(tmp_path):
     ])
     assert result.exit_code != 0
     assert "--authorized-issuer requires --public-key" in result.output
+
+
+def test_cli_verify_hybrid_cose_sign_with_multiple_public_keys(tmp_path):
+    """Issue #592: manifest verify accepts repeatable --public-key for hybrid COSE_Sign."""
+    from agent_manifest._cose import COSE_MANIFEST_VERSION, sign_cose_sign_hybrid
+    from agent_manifest._signing import (
+        AlgorithmUnavailableError,
+        HybridKeyPair,
+        HybridSigner,
+        generate_ml_dsa65,
+    )
+
+    try:
+        pq_kp = generate_ml_dsa65()
+    except AlgorithmUnavailableError:
+        pytest.skip("ML-DSA-65 backend unavailable")
+
+    ed_kp = generate_ed25519()
+    hybrid_kp = HybridKeyPair(ed25519=ed_kp, ml_dsa65=pq_kp)
+    manifest_v02 = dict(_signed_manifest(ed_kp))
+    manifest_v02.pop("signature", None)
+    manifest_v02["version"] = COSE_MANIFEST_VERSION
+    manifest_v02["crypto_profile"] = "post-quantum"
+    envelope = sign_cose_sign_hybrid(manifest_v02, hybrid_kp)
+
+    cose_path = tmp_path / "hybrid.cose"
+    cose_path.write_bytes(envelope)
+    ed_pub_path = tmp_path / "ed.hex"
+    ed_pub_path.write_text(ed_kp.public_bytes.hex())
+    pq_pub_path = tmp_path / "pq.hex"
+    pq_pub_path.write_text(pq_kp.public_key_bytes.hex())
+    combined_pub_path = tmp_path / "combined.hex"
+    combined_pub_path.write_text((ed_kp.public_bytes + pq_kp.public_key_bytes).hex())
+
+    # 1. Both component keys supplied via repeatable --public-key -> VALID
+    res = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(cose_path),
+            "--public-key",
+            str(ed_pub_path),
+            "--public-key",
+            str(pq_pub_path),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    payload = _json_stdout(res)
+    assert payload["result"] == "VALID"
+    assert payload["signature_verified"] is True
+
+    # 2. Combined 1984-byte hybrid key file also verifies COSE_Sign
+    res_combined = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(cose_path),
+            "--public-key",
+            str(combined_pub_path),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res_combined.exit_code == 0, res_combined.output
+    assert _json_stdout(res_combined)["result"] == "VALID"
+
+    # 3. Component keys also verify a v0.1 hybrid manifest
+    manifest_v01 = dict(_signed_manifest(ed_kp))
+    manifest_v01["crypto_profile"] = "post-quantum"
+    manifest_v01["signature"] = HybridSigner(
+        HybridKeyPair(ed25519=ed_kp, ml_dsa65=pq_kp)
+    ).sign(manifest_v01)
+    v01_path = tmp_path / "hybrid_v01.json"
+    v01_path.write_text(json.dumps(manifest_v01))
+    res_v01 = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(v01_path),
+            "--public-key",
+            str(ed_pub_path),
+            "--public-key",
+            str(pq_pub_path),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res_v01.exit_code == 0, res_v01.output
+    assert _json_stdout(res_v01)["result"] == "VALID"
+
+    # 4. Duplicate --public-key, missing file, and invalid length are rejected cleanly
+    res_dup = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(cose_path),
+            "--public-key",
+            str(ed_pub_path),
+            "--public-key",
+            str(ed_pub_path),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res_dup.exit_code != 0
+    assert "--public-key given more than once" in res_dup.output
+
+    res_missing = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(cose_path),
+            "--public-key",
+            str(tmp_path / "missing.hex"),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res_missing.exit_code != 0
+    assert "Public key file not found" in res_missing.output
+
+    bad_len_path = tmp_path / "bad_len.hex"
+    bad_len_path.write_text("aa" * 48)
+    res_bad_len = CliRunner().invoke(
+        cli,
+        [
+            "verify",
+            str(cose_path),
+            "--public-key",
+            str(bad_len_path),
+            "--authorized-issuer",
+            "spiffe://trust.example/signing-authority",
+            "--signature-only",
+        ],
+    )
+    assert res_bad_len.exit_code != 0
+    assert "Public key must be 32 (Ed25519)" in res_bad_len.output
+
+
