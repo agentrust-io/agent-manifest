@@ -89,6 +89,8 @@ class FieldResult(str, Enum):
     MATCH = "MATCH"
     MISMATCH = "MISMATCH"
     NOT_BOUND = "NOT_BOUND"
+    # A binding exists, but no runtime value was supplied for comparison.
+    NOT_COMPARED = "NOT_COMPARED"
     EXPIRED = "EXPIRED"
     # decision_trace only (spec 3.2.7.1): the running audit chain is not the
     # root signed at T0, but continuity evidence proves it descends from it by
@@ -872,8 +874,8 @@ def verify_manifest(
     # failure here, not a silently non-expiring manifest.
     #
     # Required top-level claims fail closed. Missing runtime observations in the
-    # VerificationContext still produce NOT_BOUND; legacy omissions nested in
-    # individual artifact bindings retain that same compatibility behavior.
+    # VerificationContext produce NOT_COMPARED; legacy omissions nested in
+    # individual artifact bindings retain the NOT_BOUND compatibility behavior.
     schema_violations = _strict_schema_violations(manifest)
     if schema_violations:
         result.result = OverallResult.MISMATCH
@@ -1108,7 +1110,7 @@ def verify_manifest(
             return FieldResult.NOT_BOUND
         if runtime_val is None:
             unverified_bound.append(field_name)
-            return FieldResult.NOT_BOUND
+            return FieldResult.NOT_COMPARED
         # Constant-time comparison to prevent timing side-channels (CRYPTO-002).
         # SEC-TRANS-01: not every caller's manifest_val is HashValue-typed
         # (model_identity's `version` fallback is a plain str, and runtime_val
@@ -1149,7 +1151,9 @@ def verify_manifest(
     # doesn't (or a caller that doesn't pass context.enforcement_mode) keeps
     # today's behavior unchanged.
     declared_mode = pb.get("enforcement_mode")
-    if declared_mode is not None and fields.policy_bundle != FieldResult.NOT_BOUND:
+    if declared_mode is not None and fields.policy_bundle not in (
+        FieldResult.NOT_BOUND, FieldResult.NOT_COMPARED,
+    ):
         if context.enforcement_mode is None:
             mismatches.append(MismatchDetail(
                 field="policy_bundle.enforcement_mode",

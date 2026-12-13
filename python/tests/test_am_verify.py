@@ -431,7 +431,7 @@ def test_tool_catalog_without_runtime_hash(wrong_root, strict):
         assert [d.field for d in r.mismatch_details] == ["tool_manifest.catalog_hash"]
     else:
         assert r.result == (OverallResult.INCOMPLETE if strict else OverallResult.VALID)
-        assert r.fields_verified.tool_manifest == FieldResult.NOT_BOUND
+        assert r.fields_verified.tool_manifest == FieldResult.NOT_COMPARED
         assert r.mismatch_details == []
 
 
