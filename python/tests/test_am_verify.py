@@ -718,6 +718,14 @@ def test_http_post_verify_with_trusted_keys_is_incomplete_without_runtime_eviden
     assert r.status_code == 200
     assert r.json()["result"] == "INCOMPLETE"
     assert r.json()["signature_verified"] is True
+    # Exercise the actual HTTP serializer, not only the Python enum.
+    body = r.json()
+    assert body["fields_verified"]["system_prompt"] == "NOT_COMPARED"
+    assert body["fields_verified"]["tool_manifest"] == "NOT_BOUND"
+    from agent_manifest import VerificationResult
+    parsed = VerificationResult.model_validate(body)
+    assert parsed.fields_verified.system_prompt is FieldResult.NOT_COMPARED
+    assert parsed.model_dump(mode="json") == body
 
 
 @require_fastapi
