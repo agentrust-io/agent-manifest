@@ -75,6 +75,20 @@ require_pq = pytest.mark.skipif(
     not ml_dsa65_available(), reason="no ML-DSA-65 backend available"
 )
 
+# Value-sharing rejection needs cbor2's semantic_decoders hook (>=6.0).
+# On cbor2 5.x it can't kick in, so a test relying on it being fast would
+# hang instead of fail - skip it there rather than hang.
+try:
+    cbor2.loads(b"\x01", semantic_decoders={28: lambda item, immutable: item})
+    _CBOR2_HAS_SEMANTIC_DECODERS = True
+except TypeError:
+    _CBOR2_HAS_SEMANTIC_DECODERS = False
+
+require_semantic_decoders = pytest.mark.skipif(
+    not _CBOR2_HAS_SEMANTIC_DECODERS,
+    reason="installed cbor2 has no semantic_decoders hook (cbor2 < 6.0)",
+)
+
 try:
     from cryptography.hazmat.primitives.asymmetric import mldsa as _mldsa
 
@@ -1629,6 +1643,50 @@ def test_deeply_nested_cbor_is_rejected_not_crashed():
         verify_cose_manifest(bomb, TRUSTED_KEYS)
 
 
+def test_cose_object_above_size_limit_is_rejected():
+    """GHSA-p6xp-9h6j-r278: oversized input is rejected before cbor2 even
+    sees it, so the quadratic hash-collision cost never kicks in."""
+    from agent_manifest._cose import _MAX_CBOR_DOCUMENT_BYTES
+
+    oversized = b"\x00" * (_MAX_CBOR_DOCUMENT_BYTES + 1)
+    with pytest.raises(CoseStructureError, match="byte limit"):
+        verify_cose_manifest(oversized, TRUSTED_KEYS)
+
+
+def test_protected_header_above_size_limit_is_rejected():
+    """Same check, for a protected header on its own. A real one is just
+    a few int-keyed fields, nowhere close to this limit."""
+    from agent_manifest._cose import _MAX_PROTECTED_HEADER_BYTES
+
+    oversized_protected = b"\x00" * (_MAX_PROTECTED_HEADER_BYTES + 1)
+    body = sign1_body(protected=oversized_protected)
+    with pytest.raises(CoseStructureError, match="byte limit"):
+        verify_cose_manifest(rebuild(COSE_SIGN1_TAG, body), TRUSTED_KEYS)
+
+
+@require_semantic_decoders
+def test_cbor_value_sharing_is_rejected_before_it_can_hang():
+    """GHSA-55vx-2phh-7grr: value sharing (tags 28/29) is rejected outright,
+    since COSE never uses it. The structure below - shareable markers each
+    referencing the previous one twice - blows up to exponential node count
+    once materialized; without this fix, 100 levels (under 1KB) never
+    returns. This just checks rejection is fast, not that it happens at all.
+    """
+    import time
+
+    shared = []
+    for _ in range(100):
+        shared = [shared, shared]
+    body = sign1_body(unprotected={999: shared})
+    envelope = cbor2.dumps(cbor2.CBORTag(COSE_SIGN1_TAG, body), value_sharing=True)
+
+    start = time.monotonic()
+    with pytest.raises(CoseStructureError, match="value-sharing|not valid CBOR"):
+        verify_cose_manifest(envelope, TRUSTED_KEYS)
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"must reject immediately, took {elapsed:.2f}s"
+
+
 def test_a_body_that_is_not_four_elements_is_rejected():
     _, body = parts(sign_cose_sign1(base_manifest(), KP))
     with pytest.raises(CoseStructureError, match="four-element array"):
@@ -2104,6 +2162,11 @@ def test_unprotected_header_sentinel_is_checked_at_decode():
     the map and re-encodes it, and died there with ``CBOREncodeError``
     instead of the ``CoseError`` every caller is written against.
 
+    The exact message depends on the installed cbor2 - 6.2+ fails earlier
+    during decode ("not valid CBOR"), 6.1.x says "undecodable CBOR value",
+    and 5.9.0 fails later on re-encode ("not re-encodable") - but it's
+    always a ``CoseStructureError``. Checked by hand on all three.
+
     The bytes below are the fuzzer's own reproducer (with the trailing byte
     atheris's ``FuzzedDataProvider`` consumed for its ``choice`` selector
     already stripped off), kept verbatim.
@@ -2119,7 +2182,10 @@ def test_unprotected_header_sentinel_is_checked_at_decode():
         lambda: attach_attestation(envelope, {"platform": "x"}),
         lambda: attach_approvals(envelope, [{"approver_id": "a"}]),
     ):
-        with pytest.raises(CoseStructureError, match="undecodable CBOR value"):
+        with pytest.raises(
+            CoseStructureError,
+            match="undecodable CBOR value|not valid CBOR|not re-encodable",
+        ):
             call()
 
     # decode_cose_manifest never re-encodes the unprotected header, so this
@@ -2334,6 +2400,13 @@ def test_new_decoder_requests_unbuffered_read_size(monkeypatch):
 
     calls = []
     real_decoder = cbor2.CBORDecoder
+    full_kwargs = {
+        "read_size": 1,
+        "semantic_decoders": {
+            28: _cose._reject_value_sharing,
+            29: _cose._reject_value_sharing,
+        },
+    }
 
     def spy_decoder(stream, *args, **kwargs):
         calls.append(dict(kwargs))
@@ -2345,13 +2418,43 @@ def test_new_decoder_requests_unbuffered_read_size(monkeypatch):
     monkeypatch.setattr(_cose.cbor2, "CBORDecoder", spy_decoder)
     dec = _cose._new_decoder(io.BytesIO(cbor2.dumps({"a": 1})))
     assert dec.decode() == {"a": 1}
-    assert calls == [{"read_size": 1}]
+    assert calls == [full_kwargs]
 
     calls.clear()
     body = sign1_body(protected=protected_with() + b"\x00")
     with pytest.raises(CoseStructureError, match="trailing bytes"):
         verify_cose_manifest(rebuild(COSE_SIGN1_TAG, body), TRUSTED_KEYS)
-    assert calls == [{"read_size": 1}, {"read_size": 1}]
+    assert calls == [full_kwargs, full_kwargs]
+
+
+def test_new_decoder_falls_back_when_semantic_decoders_unsupported(monkeypatch):
+    """cbor2 5.x has ``read_size`` but not ``semantic_decoders`` - the
+    second-tier fallback in ``_new_decoder`` must still engage it."""
+    import io
+    from agent_manifest import _cose
+
+    calls = []
+    real_decoder = cbor2.CBORDecoder
+
+    def decoder_without_semantic_decoders(stream, *args, **kwargs):
+        calls.append(dict(kwargs))
+        if "semantic_decoders" in kwargs:
+            raise TypeError("unexpected keyword argument 'semantic_decoders'")
+        return real_decoder(stream, *args, **kwargs)
+
+    monkeypatch.setattr(_cose.cbor2, "CBORDecoder", decoder_without_semantic_decoders)
+    dec = _cose._new_decoder(io.BytesIO(cbor2.dumps({"a": 1})))
+    assert dec.decode() == {"a": 1}
+    assert calls == [
+        {
+            "read_size": 1,
+            "semantic_decoders": {
+                28: _cose._reject_value_sharing,
+                29: _cose._reject_value_sharing,
+            },
+        },
+        {"read_size": 1},
+    ]
 
 
 def test_new_decoder_falls_back_when_read_size_unsupported(monkeypatch):
@@ -2370,7 +2473,17 @@ def test_new_decoder_falls_back_when_read_size_unsupported(monkeypatch):
     monkeypatch.setattr(_cose.cbor2, "CBORDecoder", legacy_decoder)
     dec = _cose._new_decoder(io.BytesIO(cbor2.dumps({"a": 1})))
     assert dec.decode() == {"a": 1}
-    assert calls == [{"read_size": 1}, {}]
+    assert calls == [
+        {
+            "read_size": 1,
+            "semantic_decoders": {
+                28: _cose._reject_value_sharing,
+                29: _cose._reject_value_sharing,
+            },
+        },
+        {"read_size": 1},
+        {},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2479,14 +2592,21 @@ def test_cose_sign_signer_unprotected_header_sentinel_is_rejected(
 
 def test_cbor_shared_reference_cycle_in_headers_raises_cose_structure_error():
     """A CBOR value-sharing cycle (tags 28/29) inside protected headers or
-    passed to _reject_cbor_sentinels must raise CoseStructureError rather than
-    RecursionError."""
+    passed to _reject_cbor_sentinels must raise CoseStructureError rather
+    than RecursionError.
+
+    On cbor2 >=6.0, ``_new_decoder`` now rejects tags 28/29 outright, so
+    cases 1 and 2 below are caught there instead of by the older
+    cycle-tracking path - hence the widened match. cbor2 5.x has no such
+    hook, so it still goes through the old path there.
+    """
     from agent_manifest._cose import _reject_cbor_sentinels
 
     _, body = parts(sign_cose_sign1(base_manifest(), KP))
 
     cyclic_list = []
     cyclic_list.append(cyclic_list)
+    value_sharing_rejected = "cyclic CBOR structure|value-sharing"
 
     # 1) Body protected header with a real CBOR shared-reference cycle (tags 28/29)
     cyclic_protected = cbor2.dumps(
@@ -2502,9 +2622,9 @@ def test_cbor_shared_reference_cycle_in_headers_raises_cose_structure_error():
     cyclic_protected_env = rebuild(
         COSE_SIGN1_TAG, [cyclic_protected, {}, body[2], body[3]]
     )
-    with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
+    with pytest.raises(CoseStructureError, match=value_sharing_rejected):
         decode_cose_manifest(cyclic_protected_env)
-    with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
+    with pytest.raises(CoseStructureError, match=value_sharing_rejected):
         verify_cose_manifest(cyclic_protected_env, TRUSTED_KEYS)
 
     # 2) COSE_Sign signer protected header with a real CBOR shared-reference cycle
@@ -2527,12 +2647,13 @@ def test_cbor_shared_reference_cycle_in_headers_raises_cose_structure_error():
         COSE_SIGN_TAG,
         [body_protected, {}, body[2], [[cyclic_entry_protected, {}, body[3]]]],
     )
-    with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
+    with pytest.raises(CoseStructureError, match=value_sharing_rejected):
         decode_cose_manifest(cyclic_signer_env)
-    with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
+    with pytest.raises(CoseStructureError, match=value_sharing_rejected):
         verify_cose_manifest(cyclic_signer_env, TRUSTED_KEYS)
 
-    # 3) Direct _reject_cbor_sentinels call on cyclic map/tag containers
+    # 3) Direct _reject_cbor_sentinels call on cyclic map/tag containers - no
+    # cbor2 decode involved, so unaffected by semantic_decoders either way.
     cyclic_map = {}
     cyclic_map["self"] = cbor2.CBORTag(9999, cyclic_map)
     with pytest.raises(CoseStructureError, match="cyclic CBOR structure"):
