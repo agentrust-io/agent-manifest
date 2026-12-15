@@ -1616,9 +1616,9 @@ def test_truncated_cbor_is_rejected():
 
 
 def test_a_bare_break_byte_is_rejected():
-    """cbor2 decodes 0xff to a break sentinel rather than raising, so the
-    untagged-structure check is what has to catch it."""
-    with pytest.raises(CoseStructureError, match="untagged"):
+    """Older cbor2 returns a break sentinel for 0xff; cbor2 >=6.2 raises
+    directly. Either way it ends up a CoseStructureError."""
+    with pytest.raises(CoseStructureError, match="untagged|not valid CBOR"):
         verify_cose_manifest(b"\xff", TRUSTED_KEYS)
 
 
@@ -2071,12 +2071,11 @@ def test_a_deeply_nested_payload_is_refused_before_it_is_parsed():
 def test_signature_slot_type_is_checked_at_decode():
     """A COSE body whose signature slot is not a byte string is rejected in step 1.
 
-    Found by fuzzing. cbor2 decodes a stray break byte into its internal break
-    marker, a bare ``object()``, and the signature slot was the one element
-    ``_decode_tagged`` never type-checked. So this envelope reached
-    ``attach_unprotected``, which re-encodes, and died there with
-    ``CBOREncodeError`` instead of the ``CoseError`` every caller is written
-    against.
+    Found by fuzzing: a stray break byte in the signature slot used to reach
+    ``attach_unprotected`` and die with ``CBOREncodeError`` instead of
+    ``CoseError``. On cbor2 >=6.2 the same bytes fail earlier, during the
+    initial decode, with a different message - still a ``CoseError`` either
+    way, which is what this test guards.
 
     The bytes below are the fuzzer's own reproducer, kept verbatim.
     """
@@ -2087,22 +2086,20 @@ def test_signature_slot_type_is_checked_at_decode():
         lambda: attach_unprotected(envelope, 1, b"x"),
         lambda: decode_cose_manifest(envelope),
     ):
-        with pytest.raises(CoseError, match="signature must be a byte string"):
+        with pytest.raises(
+            CoseError, match="signature must be a byte string|not valid CBOR"
+        ):
             call()
 
 
 def test_unprotected_header_sentinel_is_checked_at_decode():
     """A value inside the unprotected header cannot be an undecodable sentinel.
 
-    Found by ``fuzz_cose`` (ClusterFuzzLite). Same underlying cbor2 quirk as
-    ``test_signature_slot_type_is_checked_at_decode`` above - a stray break
-    byte decodes into cbor2's internal break marker, a bare ``object()`` -
-    but this time the marker lands as a *value inside the unprotected header
-    map* rather than in the signature slot. ``_decode_tagged`` checked that
-    the unprotected header was a ``Mapping`` but never inspected what was
-    inside it, so this envelope reached ``attach_unprotected``, which copies
-    the map and re-encodes it, and died there with ``CBOREncodeError``
-    instead of the ``CoseError`` every caller is written against.
+    Found by ``fuzz_cose`` (ClusterFuzzLite). Same underlying quirk as
+    ``test_signature_slot_type_is_checked_at_decode`` above, but the break
+    sentinel lands inside the unprotected header map instead of the
+    signature slot. On cbor2 >=6.2 the decode fails earlier instead, with a
+    different message - still a ``CoseStructureError`` either way.
 
     The bytes below are the fuzzer's own reproducer (with the trailing byte
     atheris's ``FuzzedDataProvider`` consumed for its ``choice`` selector
@@ -2119,7 +2116,9 @@ def test_unprotected_header_sentinel_is_checked_at_decode():
         lambda: attach_attestation(envelope, {"platform": "x"}),
         lambda: attach_approvals(envelope, [{"approver_id": "a"}]),
     ):
-        with pytest.raises(CoseStructureError, match="undecodable CBOR value"):
+        with pytest.raises(
+            CoseStructureError, match="undecodable CBOR value|not valid CBOR"
+        ):
             call()
 
     # decode_cose_manifest never re-encodes the unprotected header, so this
