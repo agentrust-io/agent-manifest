@@ -597,17 +597,17 @@ Limitations (v0.2). Log compaction / checkpoint re-baseline is not yet defined: 
 }
 ```
 
-| Field              | Cardinality | Notes                                                                                                                                       |
-| ------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `trace_type`       | REQUIRED    | `hash-chained` for sequential ECDSA-P256 chains; `merkle-log` for tree-based logs                                                           |
-| `audit_chain_root` | REQUIRED    | SHA-256 root of the entire audit chain as of manifest signing time                                                                          |
-| `audit_chain_uri`  | REQUIRED    | HTTPS endpoint where the full audit chain can be fetched for verification                                                                   |
-| `signing_key_id`   | REQUIRED    | Identifier of the TEE-sealed key that signs each audit entry                                                                                |
-| `audit_key_sealed` | REQUIRED    | MUST be `true` for Level 1+ conformance. A value of `false` indicates a software-signed chain and MUST be treated as software-attested only |
-| `first_entry_at`   | REQUIRED    | Timestamp of the first entry in the chain; used to detect chain truncation                                                                  |
-| `last_entry_at`    | REQUIRED    | Timestamp of the most recent entry at manifest signing time                                                                                 |
-| `entry_count`      | OPTIONAL    | Total number of entries in the chain; allows verifiers to detect entry deletion                                                             |
-| `bound_at`         | REQUIRED    | When this binding was captured                                                                                                              |
+| Field              | Cardinality                                                           | Notes                                                                                                                                       |
+| ------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trace_type`       | REQUIRED                                                              | `hash-chained` for sequential ECDSA-P256 chains; `merkle-log` for tree-based logs                                                           |
+| `audit_chain_root` | REQUIRED                                                              | SHA-256 root of the entire audit chain as of manifest signing time                                                                          |
+| `audit_chain_uri`  | REQUIRED                                                              | HTTPS endpoint where the full audit chain can be fetched for verification                                                                   |
+| `signing_key_id`   | REQUIRED                                                              | Identifier of the TEE-sealed key that signs each audit entry                                                                                |
+| `audit_key_sealed` | REQUIRED                                                              | MUST be `true` for Level 1+ conformance. A value of `false` indicates a software-signed chain and MUST be treated as software-attested only |
+| `first_entry_at`   | REQUIRED                                                              | Timestamp of the first entry in the chain; used to detect chain truncation                                                                  |
+| `last_entry_at`    | REQUIRED                                                              | Timestamp of the most recent entry at manifest signing time                                                                                 |
+| `entry_count`      | OPTIONAL in the signed snapshot; REQUIRED for changed-root `EXTENDED` | Exact integer number of entries at signing time. It supplies the signed checkpoint `tree_size`; a changed root without it is `MISMATCH`.    |
+| `bound_at`         | REQUIRED                                                              | When this binding was captured                                                                                                              |
 
 This object is a commitment to the audit-chain state observed at manifest signing time, not an embedded account of decisions the agent will make later. Section 3.2.7.1 defines how a verifier checks that a chain served later is an append-only extension of that commitment. Per-invocation decisions produced after `bound_at` MUST travel as separate TRACE envelopes or equivalent runtime evidence. A verifier MUST use the manifest identifier, agent identity, signing-key binding, and chain continuity to join those records to this baseline. A valid signature on a later record proves that record was not altered; it does not by itself prove that the record is complete or faithful to every action that occurred.
 
@@ -620,6 +620,8 @@ The `audit_chain_root` in this binding MUST match the `audit_chain_root` field i
 Section 3.2.7 binds the audit chain as a snapshot root at signing time. Decisions are produced after signing. `entry_count` lets a verifier detect deletion *below* the signed count, but nothing above the signed root is constrained: a verifier fetching the chain at T+n can confirm it is internally consistent and still contains the signed root, and cannot distinguish an append-only extension from a chain rebuilt around that prefix. Section 3.2.6.2 already solves exactly this problem for the other artifact that grows after signing. This subsection applies the same mechanism to the audit chain.
 
 A checkpoint binds `{audit_chain_root, tree_size, seq, observed_at, ttl_seconds}` (see `AuditCheckpointBinding`). The checkpoint signed into the manifest is `decision_trace.audit_chain_root` with `entry_count` as its `tree_size`, observed at `bound_at`. `seq` is a strictly monotonic checkpoint counter.
+
+`entry_count` remains optional in the Section 3.2.7 snapshot binding. An exact match between the signed and running roots needs no continuity proof.
 
 ```
 "audit_checkpoint": {
@@ -641,7 +643,7 @@ Continuity evidence. The shape depends on the signed `trace_type`, and the verif
 
 Acceptance. A verifier presented with the signed checkpoint, a current checkpoint, and continuity evidence MUST accept the advance as continuous if and only if, in this order:
 
-1. the current `tree_size` is not below the signed `tree_size`, the signed `tree_size` is non-zero, and both roots use the same hash algorithm;
+1. the issuer-signed `decision_trace.entry_count` MUST be present as an exact integer and equal the signed checkpoint `tree_size` supplied with the continuity evidence; the current `tree_size` is not below that signed `tree_size`, the signed `tree_size` is non-zero, and both roots use the same hash algorithm. A size supplied only with later runtime evidence cannot establish an `EXTENDED` result;
 1. the continuity evidence verifies that the signed root is an append-only prefix of the current root (RFC 9162 §2.1.4.2 for `merkle-log`; the forward fold above for `hash-chained`);
 1. `current.seq >= signed.seq`, and if the sizes differ then `current.seq > signed.seq` (else `rollback`);
 1. the current checkpoint is within its TTL window, `now <= observed_at + ttl_seconds` (else `expired`).
