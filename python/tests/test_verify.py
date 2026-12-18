@@ -1949,3 +1949,38 @@ def test_attestation_safe_integer_preserves_valid_appraisal(value):
     assert result.result == OverallResult.VALID
     assert result.attestation_verified is True
     assert result.mismatch_details == []
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("runtime", [None, SHA, "sha256:" + "f" * 64])
+@pytest.mark.parametrize(
+    "field,binding_key,context_key",
+    [
+        ("system_prompt", "hash", "system_prompt_hash"),
+        ("policy_bundle", "hash", "policy_bundle_hash"),
+        ("tool_manifest", "catalog_hash", "tool_catalog_hash"),
+        ("model_identity", "model_hash", "model_version"),
+        ("rag_corpus", "merkle_root", "rag_corpus_merkle_root"),
+        ("memory_baseline", "snapshot_hash", "memory_snapshot_hash"),
+        ("decision_trace", "audit_chain_root", "audit_chain_root"),
+        ("supply_chain", "container_image_digest", "container_image_digest"),
+    ],
+)
+def test_bound_artifact_runtime_comparison_status(field, binding_key, context_key, runtime, strict):
+    m = base_manifest()
+    m["artifacts"][field] = {binding_key: SHA}
+    result = verify_manifest(
+        sign(m),
+        base_context(**{context_key: runtime}, strict_artifact_verification=strict),
+        store(),
+    )
+    expected = (FieldResult.NOT_COMPARED if runtime is None else
+                FieldResult.MATCH if runtime == SHA else FieldResult.MISMATCH)
+    assert getattr(result.fields_verified, field) == expected
+    assert result.model_dump(mode="json")["fields_verified"][field] == expected.value
+    if runtime is None:
+        assert result.result == (OverallResult.INCOMPLETE if strict else OverallResult.VALID)
+        assert any("artifact bindings NOT verified" in w and field in w for w in result.warnings)
+        assert result.mismatch_details == []
+    else:
+        assert result.result == (OverallResult.VALID if runtime == SHA else OverallResult.MISMATCH)
