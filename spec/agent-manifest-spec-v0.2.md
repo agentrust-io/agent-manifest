@@ -176,6 +176,9 @@ Verifier requirements:
 <!-- CHANGED: #315 phase 5 - announce the v0.1 issuance end date -->
 **Issuing v0.1 manifests ends 2026-11-30.** From that date the reference implementation produces v0.2 COSE envelopes only, and a producer SHOULD NOT set `version` to `"0.1"`.
 
+<!-- CHANGED: ISSUE-563 - policy bundles in formats other than Cedar, Rego and AGT YAML arrive in v0.3 -->
+`policy_language: "other"`, `policy_format`, `policy_bundle.components`, `verification_context.accepted_policy_formats`, and the `NOT_COMPARED` and `UNVERIFIABLE` values of `fields_verified.policy_bundle` are introduced in manifest version `0.3`. A producer that uses `other` or `components` MUST set `version` to `"0.3"`. A verifier that supports only `0.2` returns `INCOMPATIBLE_VERSION` for such a manifest under the existing rule, because it checks `version` before any schema validation, so it never reaches the unknown enum value. A `0.2` manifest MUST NOT carry these fields.
+
 **Verifying v0.1 manifests is not deprecated and has no end date.** Manifests are audit records under retention obligations that outlast their validity by years, so a verifier that stopped reading them would destroy evidence rather than remove code. `INCOMPATIBLE_VERSION` stays reserved for versions a verifier genuinely cannot interpret, never for v0.1.
 
 Compatibility matrix:
@@ -391,27 +394,59 @@ Deliberately open. Whether Level 2 conformance should require `result: passed`, 
 #### 3.2.2 Policy Bundle Binding
 
 <!-- CHANGED: SCHEMA F-18 - added composite bundle hash computation rule; added AGT scope identifier format note -->
+<!-- CHANGED: ISSUE-563 - added policy_language other, policy_format and labeled composite components (manifest version 0.3) -->
 
 ```json
 "policy_bundle": {
-  "hash": "sha256:<64-hex-chars>  -- REQUIRED",
-  "policy_language": "cedar | rego | yaml-agt | composite  -- REQUIRED",
+  "hash": "<HashValue>  -- REQUIRED",
+  "policy_language": "cedar | rego | yaml-agt | composite | other  -- REQUIRED",
+  "policy_format": "<absolute URI>  -- CONDITIONALLY REQUIRED: REQUIRED when policy_language is other; MUST NOT be present otherwise",
+  "components": [
+    {
+      "policy_language": "cedar | rego | yaml-agt | other  -- REQUIRED",
+      "policy_format": "<absolute URI>  -- REQUIRED when policy_language is other; MUST NOT be present otherwise",
+      "hash": "<HashValue>  -- REQUIRED"
+    }
+  ],
   "version": "<semantic version>  -- REQUIRED",
   "enforcement_mode": "enforce | advisory | audit-only  -- REQUIRED",
   "scope": "<array of AGT policy scope identifiers>  -- OPTIONAL",
-  "agt_version": "<AGT version that produced this bundle>  -- CONDITIONALLY REQUIRED: REQUIRED when policy_language is yaml-agt or composite>",
+  "agt_version": "<AGT version that produced this bundle>  -- CONDITIONALLY REQUIRED: REQUIRED when policy_language is yaml-agt, when it is composite without components, or when a component is yaml-agt",
   "bound_at": "<ISO 8601 UTC>  -- REQUIRED"
 }
 ```
 
-The policy bundle hash covers the complete Cedar policy set, including all policy templates and entity schemas. The `enforcement_mode` field is normative - a verifying party MUST reject a manifest whose `enforcement_mode` is `advisory` when the context requires `enforce`. This field aligns with cMCP's `enforcement_mode` attestation field; section 6.2.1 records how the cMCP runtime and TRACE claim mode names correspond to these values. <!-- CHANGED: ISSUE-344 - point the alignment claim at the crosswalk that substantiates it -->
+When `policy_language` is `cedar`, the hash covers the complete Cedar policy set, including all policy templates and entity schemas. When it is `other`, the hash covers the bytes defined under *Bundle bytes for `other`* below. The `enforcement_mode` field is normative - a verifying party MUST reject a manifest whose `enforcement_mode` is `advisory` when the context requires `enforce`. This field aligns with cMCP's `enforcement_mode` attestation field; section 6.2.1 records how the cMCP runtime and TRACE claim mode names correspond to these values. <!-- CHANGED: ISSUE-344 - point the alignment claim at the crosswalk that substantiates it -->
 
-For `policy_language: composite`, the `hash` field MUST be a Merkle root over the hashes of each sub-bundle, sorted by policy language identifier in lexicographic order (`cedar`, `rego`, `yaml-agt`). Each sub-bundle MUST be hashed independently using the same hash algorithm as the manifest. The `agt_version` field MUST reference the AGT version used to assemble the composite bundle, even if individual sub-bundles were produced by other tools.
+For `policy_language: composite`, the `hash` field MUST be a Merkle root over the hashes of each sub-bundle, sorted by policy language identifier in lexicographic order (`cedar`, `rego`, `yaml-agt`). Each sub-bundle MUST be hashed independently using the same hash algorithm as the manifest. For a composite without `components`, the `agt_version` field MUST reference the AGT version used to assemble the composite bundle, even if individual sub-bundles were produced by other tools. For a composite with `components`, `agt_version` is REQUIRED only when a component's `policy_language` is `yaml-agt`.
 
 <!-- CHANGED: #149 - pin the composite Merkle leaf encoding, which ADR-0003 defined for 3.2.3 and 3.2.5 but not here -->
 The composite tree is constructed per ADR-0003, and **`leaf_data` for it is the raw digest bytes of each sub-bundle hash**: the bytes the hash algorithm produces, not the `sha256:`-prefixed hex string and not a JSON descriptor. Each leaf is therefore `SHA-256(0x00 || <raw digest bytes>)`. This is normative rather than editorial: all three readings satisfy "a Merkle root over the hashes of each sub-bundle", they produce different roots from identical inputs, and a verifier holding a manifest cannot tell which one it is checking.
 
 AGT policy scope identifiers use the form `<namespace>:<resource-type>:<action>`, e.g., `finance:ledger:write`. For the full scope identifier registry, refer to the AGT specification.
+
+<!-- CHANGED: ISSUE-563 - policy bundles in formats other than Cedar, Rego and AGT YAML -->
+**`other` and `policy_format`.**
+
+1. `policy_language: "other"` binds a policy bundle whose format is not `cedar`, `rego` or `yaml-agt`. When `policy_language` is `other`, `policy_format` MUST be present; for any other value it MUST NOT be present.
+2. `policy_format` is an absolute URI (RFC 3986), ASCII only, at most 1024 bytes. A `tag:` URI (RFC 4151) or an `https:` URI under the format owner's control is RECOMMENDED.
+3. `policy_format` is an identifier only. A verifier MUST NOT dereference it, fetch anything from it, or execute anything it names.
+4. Two `policy_format` values are equal only if their bytes are equal. No normalization is applied and comparison is case-sensitive. An issuer MUST emit one fixed spelling for a format.
+5. A `policy_format` value names one version of a serialization and of the meaning of the serialized bytes. A change to either MUST use a new value. `policy_bundle.version` remains the version of the bundle content.
+6. A bundle in `cedar`, `rego` or `yaml-agt` MUST NOT be bound as `other`. A `policy_format` value is never equivalent to an enumerated language, whatever it names.
+
+**Bundle bytes for `other`.** `hash` is the manifest's artifact hash (section 3.1: SHA-256 under the standard profile, SHAKE-256 with 256-bit output and the `shake256:` prefix under the post-quantum profile) over exactly the byte string that the format named by `policy_format` defines as its bundle serialization. A format is admissible only if its definition fixes one deterministic serialization that contains every input to policy evaluation the format has (policy text, schemas, templates, included or imported files, data documents). A format whose evaluation depends on content outside that serialization MUST NOT be bound as `other`. This specification defines no default archive for multi-file formats.
+
+**One hash algorithm.** `policy_bundle.hash` and every `components[].hash` MUST use the hash algorithm of the manifest's `crypto_profile`. A verifier MUST reject, as a schema mismatch, a policy bundle in which any of them carries another prefix.
+
+**Composite with labels.**
+
+1. A composite whose components are all enumerated languages keeps the existing encoding (raw-digest leaves, above) and MUST NOT carry `components`.
+2. A composite with at least one `other` component MUST carry `components`, with one entry per component, at least two entries, and at least one entry whose `policy_language` is `other`. A single `other` bundle MUST be bound as `policy_language: "other"`, never as a composite of one. A verifier MUST reject, as a schema mismatch, a `components` array that breaks this rule.
+3. Each component has an identifier `id`: its `policy_language` for an enumerated language, or its `policy_format` for `other`, as ASCII bytes. An `id` MUST appear at most once. A verifier MUST reject a manifest in which an `id` repeats.
+4. `hash` is the RFC 9162 Merkle Tree Hash (section 4.1.1, ADR-0003) over the components sorted by `id` bytes, with `leaf_data = id || 0x00 || raw_digest`, so each leaf is `H(0x00 || id || 0x00 || raw_digest)` and each interior node is `H(0x01 || left || right)`, where `H` is the manifest's hash algorithm and `raw_digest` is the raw digest bytes of the component's `hash`, not its prefixed hex string. The encoding is unambiguous: `id` cannot contain `0x00`, and `raw_digest` has a fixed length.
+
+**What a binding establishes.** A matching `hash` establishes the identity of the bound bytes. It does not establish that an engine parsed, understood or enforced them. Enforcement evidence remains `enforcement_mode` together with the runtime measurement. Which formats a relying party accepts is its own decision, expressed through `accepted_policy_formats` (section 5.1).
 
 #### 3.2.3 Tool Manifest Binding
 
@@ -975,6 +1010,9 @@ Constraints are evaluated using the Cedar entity store and schema from the `poli
 
 Verifying parties that support Cedar MUST parse and evaluate each constraint. Verifying parties that do not support Cedar MUST treat a non-empty `constraints` array as `UNVERIFIABLE` and MUST surface this in the verification result rather than treating it as `VALID`.
 
+<!-- CHANGED: ISSUE-563 - a root that binds no Cedar bundle -->
+When the root manifest of a delegation chain binds no Cedar bundle (`policy_language` is `other`, or a composite carries no `cedar` component), there is no Cedar entity store or schema to evaluate constraints against. A non-empty `scope_grant.constraints` array in such a chain references entity types absent from the root `policy_bundle` schema, so the verifier MUST reject the chain under the existing rule and return `delegation_chain: INVALID`. This does not depend on whether the verifier supports Cedar. Chains without constraints are unaffected.
+
 If `max_delegation_depth` is omitted from a `scope_grant`, verifying parties MUST apply a default value of 3. A `max_delegation_depth` of 0 means no further delegation is permitted. Verifying parties MUST count delegation hops from the root and MUST reject chains whose depth exceeds the `max_delegation_depth` of the root scope_grant.
 
 The delegation chain is the cryptographic primitive that closes the post-hoc accountability gap - the absence of a tamper-evident proof of the full delegation chain from human principal through orchestrator to tool call. Each hop must be signed by the delegating principal's key. The `scope_grant` at each hop may only be a subset of the scope granted at the previous hop - scope laundering is structurally prevented because each hop's scope is signed by the granting agent.
@@ -1333,10 +1371,16 @@ Content-Type: application/json
     "enforce_hitl": "<boolean>  -- OPTIONAL, default false",
     "approver_public_keys": "<object mapping approver_id to trusted base64url Ed25519 public key>  -- REQUIRED when a HITL approval is evaluated",
     "enforce_attestation": "<boolean>  -- OPTIONAL, default false",
-    "min_slsa_level": "1 | 2 | 3 | 4  -- OPTIONAL"
+    "min_slsa_level": "1 | 2 | 3 | 4  -- OPTIONAL",
+    "accepted_policy_formats": "<array of policy_format URIs>  -- OPTIONAL, default []"
   }
 }
 ```
+
+<!-- CHANGED: ISSUE-563 - accepted_policy_formats -->
+`accepted_policy_formats` lists the `policy_format` values the relying party accepts, compared as in section 3.2.2. It is a decision-affecting input and is covered by `verification_context_hash` (section 5.1.2, item 2).
+
+The default applies only to evaluation. An omitted `accepted_policy_formats` and an explicit empty array accept the same formats (none) and give the same result. `verification_context_hash` (section 5.1.2, item 2) is computed over the `verification_context` object as received, so those two requests have different context hashes. A verification service MUST NOT insert the default, reorder, deduplicate or otherwise normalize `accepted_policy_formats` before hashing. Evaluation treats the array as a set: order and repeated values do not change the result.
 
 ##### 5.1.1 Endpoint Hosting Models <!-- CHANGED: SPEC-07 - new normative subsection -->
 
@@ -1355,7 +1399,7 @@ Conformance level requirements:
 `verification_id` is generated by the verification service and `verified_at` is a producer-selected timestamp. Neither is evidence that a result was produced for a particular relying party's live request, so a signed `VALID` result is replayable: to a different relying party, for a different `purpose`, against a weaker context than the one now being asked for, or after runtime state has changed but before a local age heuristic expires. Section 3.3.2 already defines a verifier-supplied nonce for the separate Runtime Attestation Report. These rules carry the same challenge into the main result and compose the two freshness domains.
 
 1. A relying party whose decision depends on freshness MUST supply `challenge_nonce`: at least 128 bits from a cryptographically secure generator, used once. A verification service MUST echo it unchanged in the result.
-2. The result MUST carry `verification_context_hash`, the `sha256:` digest of the RFC 8785 canonical JSON of the `verification_context` object as received. Every context input that affected the decision MUST be inside that object, including `purpose`, `verifier_id`, `required_fields`, `enforce_hitl`, `enforce_attestation`, and `min_slsa_level`. An implementation with additional decision-affecting inputs MUST include them; one that silently drops an input from the hash is asserting a decision it did not make.
+2. The result MUST carry `verification_context_hash`, the `sha256:` digest of the RFC 8785 canonical JSON of the `verification_context` object as received. Every context input that affected the decision MUST be inside that object, including `purpose`, `verifier_id`, `required_fields`, `enforce_hitl`, `enforce_attestation`, `min_slsa_level`, and `accepted_policy_formats`. An implementation with additional decision-affecting inputs MUST include them; one that silently drops an input from the hash is asserting a decision it did not make.
 3. `challenge_nonce` is echoed as its own field and is NOT an input to `verification_context_hash`. The relying party compares the nonce directly; keeping it out of the hash lets two requests that ask the same question produce the same context hash, which is what makes the hash comparable across requests.
 4. `verification_signature` MUST cover the whole result, `challenge_nonce` and `verification_context_hash` included. A signature over a result whose nonce is outside it authenticates the verdict and not the question.
 5. A relying party that supplied a challenge MUST reject a result unless: `challenge_nonce` equals its outstanding challenge; that challenge has not already been consumed; and the response arrived within a locally bounded acceptance window. It MUST also recompute `verification_context_hash` from the context it sent and reject a mismatch. A `verified_at` timestamp chosen by the producer MUST NOT be treated as satisfying the freshness check on its own.
@@ -1384,7 +1428,7 @@ A service that receives no `challenge_nonce` returns a result without one, and a
   "attestation_verified": "<boolean>  -- REQUIRED",
   "fields_verified": {
     "system_prompt": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "policy_bundle": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
+    "policy_bundle": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED | UNVERIFIABLE  -- REQUIRED",
     "tool_manifest": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
     "model_identity": "MATCH | PROVIDER_ASSERTED | MISMATCH | NOT_BOUND  -- REQUIRED",
     "rag_corpus": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
@@ -1394,6 +1438,13 @@ A service that receives no `challenge_nonce` returns a result without one, and a
     "delegation_chain": "VALID | INVALID | NOT_PRESENT | UNVERIFIABLE  -- REQUIRED",
     "hitl_record": "APPROVED | EXPIRED | NOT_REQUIRED | MISSING | APPROVAL_INSUFFICIENT | INVALID | UNVERIFIABLE  -- REQUIRED"
   },
+  "policy_bundle_components": [
+    {
+      "id": "<component id as in 3.2.2>  -- REQUIRED",
+      "hash": "<HashValue>  -- REQUIRED, as signed in the manifest",
+      "runtime": "MATCH | MISMATCH | BOUND_NOT_MEASURED  -- REQUIRED"
+    }
+  ],
   "configuration_assurance": "PASSED | FLAGGED | NOT_ASSESSED  -- REQUIRED",
   "mismatch_details": [
     {
@@ -1421,6 +1472,51 @@ A service that receives no `challenge_nonce` returns a result without one, and a
 `model_identity` returns `PROVIDER_ASSERTED` when `model_attestation_type` is `provider-asserted` (i.e., `model_hash` is null for API-deployed models), so verifiers have an explicit signal distinguishing hardware-rooted model identity from an operator assertion. See section 3.2.4.
 
 `decision_trace` returns `EXTENDED` when the running `audit_chain_root` is not the root signed at `bound_at` but continuity evidence proves the signed root is an append-only prefix of it, per Section 3.2.7.1. `EXTENDED` is a passing result and does not make the overall result `MISMATCH`; it is reported distinctly from `MATCH` so a relying party can tell an unmoved chain from a proven extension. A diverged root with absent, malformed, or failing continuity evidence returns `MISMATCH`.
+
+<!-- CHANGED: ISSUE-563 - policy_bundle results for other and labeled composites -->
+`policy_bundle_components` is REQUIRED when the manifest carries `policy_bundle.components`, and MUST NOT be present otherwise.
+
+**The runtime comparison is a verifier rule.** The verifier compares `policy_bundle.hash` with the runtime measurement (the cMCP `policy_bundle_hash` or the TRACE `policy_hash`). For a labeled composite the only value that can match is the composite root: a runtime value that differs from it is `MISMATCH`, whatever it was computed from.
+
+**Formats the relying party does not accept.** For a bundle that is `other`, or a labeled composite with any `other` component whose `policy_format` is not in `accepted_policy_formats`:
+
+- `fields_verified.policy_bundle` is `MISMATCH` if a hash comparison below fails, since that needs no knowledge of the format;
+- otherwise it is `UNVERIFIABLE`, never `MATCH`.
+
+`UNVERIFIABLE` does not satisfy the `required_fields` condition of section 5.3. When `policy_bundle` is a required field and is `UNVERIFIABLE`, the overall result is `INCOMPLETE`.
+
+**Result 1: the composite as a whole.** For a labeled composite the verifier:
+
+1. recomputes the root from `components` as in section 3.2.2 and compares it with `policy_bundle.hash`. If they differ, `fields_verified.policy_bundle` is `MISMATCH`. This step establishes only that the components are the ones the issuer signed;
+2. compares `policy_bundle.hash` with the runtime measurement as above.
+
+`fields_verified.policy_bundle` is `MATCH` only if both comparisons match and every `other` component's format is accepted. A `MATCH` establishes that the runtime measured the same set of components, as a whole. It establishes nothing about any single component.
+
+**Result 2: a single component.** A component's `runtime` value is:
+
+- `MATCH` only when separately authenticated runtime evidence, signed by the measuring runtime, lists that component's `id` with a digest equal to its `hash`;
+- `MISMATCH` when such evidence lists that `id` with a different digest;
+- `BOUND_NOT_MEASURED` in every other case: the component is bound by the issuer's signature, and no runtime evidence for it individually was presented.
+
+A verifier MUST NOT report a component as `MATCH` from a matching composite root alone. A component reported as `MISMATCH` makes `fields_verified.policy_bundle` `MISMATCH`, whatever the composite comparison returned. This specification does not define the format of per-component runtime evidence; until it does, every component is `BOUND_NOT_MEASURED`. A relying party that requires per-component measurement MUST NOT treat `BOUND_NOT_MEASURED` as satisfying that requirement.
+
+For a single `other` bundle there is one bundle and one runtime digest: `fields_verified.policy_bundle` follows the acceptance rule above, then the same exact comparison as for any enumerated language, and `policy_bundle_components` is absent.
+
+**Bound, but no runtime value.** `NOT_COMPARED` means that the bundle is bound by the issuer's signature, but no runtime measurement (the cMCP `policy_bundle_hash` or the TRACE `policy_hash`) was supplied, so the runtime comparison was not made. It is neither `NOT_BOUND` (no binding) nor `MISMATCH` (a comparison that failed). For `other`, or a labeled composite, whose formats are all accepted and that has no runtime value:
+
+- a single `other` bundle is `NOT_COMPARED`;
+- for a labeled composite the verifier still recomputes the root (Result 1, step 1). A root that differs from `hash` is `MISMATCH`, since that needs no runtime value. Otherwise the result is `NOT_COMPARED`, and each component is `BOUND_NOT_MEASURED` unless per-component evidence (Result 2) says otherwise.
+
+`NOT_COMPARED` does not satisfy the `required_fields` condition of section 5.3. When `policy_bundle` is a required field and is `NOT_COMPARED`, the overall result is `INCOMPLETE`.
+
+**Which value wins.** `fields_verified.policy_bundle` takes the first of these that applies:
+
+1. `MISMATCH`: the recomputed root differs from `hash`, a runtime value differs from `hash`, or a component is `MISMATCH` on authenticated per-component evidence;
+2. `UNVERIFIABLE`: a `policy_format` is not in `accepted_policy_formats`;
+3. `NOT_COMPARED`: no runtime value was supplied;
+4. `MATCH`.
+
+So an unaccepted format with no runtime value is `UNVERIFIABLE`. Supplying the runtime value would not make it `MATCH`, and `NOT_COMPARED` would suggest that it could. A matching root alone still leaves each component `BOUND_NOT_MEASURED`.
 
 `delegation_chain` returns `UNVERIFIABLE` when any `scope_grant.constraints` element is a non-empty array of Cedar statements and the verifier does not support Cedar evaluation - rather than treating the chain as `VALID`.
 
@@ -2269,3 +2365,56 @@ assert hashlib.sha256(b"\x01" + l1 + l2).hexdigest() == "afd1d90ec5aa07f31ae20ab
 ```
 
 The reference implementation carries the same values in `python/tests/test_merkle.py`.
+
+#### D.3 Labeled composite `policy_bundle.hash` (section 3.2.2) <!-- CHANGED: ISSUE-563 - vectors for other and labeled composites -->
+
+Inputs: `A`, `B` and `C` are `H("bundle-A")`, `H("bundle-B")`, `H("bundle-C")` over the ASCII strings. `FA` = `urn:example:policy-format:alpha:1`, `FB` = `urn:example:policy-format:beta:1`. Components are written `{id:digest}`; leaves are `H(0x00 || id || 0x00 || raw_digest)` sorted by `id` bytes, except V6, which is a composite of enumerated languages and keeps the unlabeled encoding.
+
+Standard profile, `H` = SHA-256:
+
+```
+A  = 2fbfb13888ea520301a48a0d5f16428127adcf564eaa660627736a1604944bbb
+B  = b7adb8f32d40d50e80f8821d458e47ad4d9695cd9981e9dcb9a0d1e668a394eb
+C  = 1264dd4c30ad40ea390eb4c0b816ac455c7bf95428f6f7190124e212f1055cdf
+V1 single other, FA: hash = A
+V2 {FB:B, FA:A}            root 4accc436da7a6a158f491ec279b0a210aca8f7d0c541f9ef59e99e7e6072e18b
+V3 {FA:A, FA:B}            REJECT (repeated id)
+V4 {FA:A, FB:A}            leaf(FA) 8014302ff0dca0e6170f9c341b3f40555bd284503b2128c4c4cc04760d8dd9e1
+                           leaf(FB) 97abd21e3c85c0d6d3634a841eb9691fc64c926154ffe7e49946d223b5868b57
+                           root 06f80a9d89eb2f1d82743527bf0d680f1365fb4e6ada397da573e305b6f48668
+V5 {cedar:B, FA:A, rego:C} root 61e25290b2637f73d05bb0c37de0dbed661686f91a2d73c07412edb10d06ca16
+V6 {cedar:B, rego:C}, existing encoding, unchanged
+                           root 27248f0e3e502cd06db48a9744e0bbcc7b2401a0ee86416412c74257f109d056
+```
+
+Post-quantum profile, `H` = SHAKE-256 with 256-bit output:
+
+```
+A  = 5a4eba6f8ba8ceed0d33c7d0a878d9f6b1df2d2685692dd2ae05df9582526a1a
+B  = 7a1728db62211e88e3277bde4783cfcdf6e7141e2c26fa61103d19308e6b8f28
+C  = 581676032bf8966aa47c9f85047871a8f59fb204fdc245b8f5639b917b7fb237
+V1 single other, FA: hash = A
+V2 {FB:B, FA:A}            root 23f6854cb7fd39778d8bf8a228d98d5ec2b1131a0686def6b309106515733a1e
+V3 {FA:A, FA:B}            REJECT (repeated id)
+V4 {FA:A, FB:A}            leaf(FA) cad99f0e130e8dce4534ef508fa5ce6099578a3d9941a19df52e8a511f4b18f3
+                           leaf(FB) 447cb5f25ab5b9752e91b9fa5a605bb9ab380691d4c90a0e1d228e5ce69410c9
+                           root bce49a6d3862dbc9ab8340acaa3075158f1e30d4aa8ecc7de8f90336b5f56aae
+V5 {cedar:B, FA:A, rego:C} root 0638a39f0574c959da89ee334cc39863b56a1a432fe3a4af9d3368cb6cf088ee
+V6 {cedar:B, rego:C}, existing encoding
+                           root cec1963d0884a37b46262921dce3006e059e36db9dedc87aa8f5663765e7730f
+```
+
+#### D.4 `verification_context_hash` with `accepted_policy_formats` (section 5.1) <!-- CHANGED: ISSUE-563 - context hash vectors -->
+
+`verification_context_hash` is `sha256:` over the RFC 8785 canonical JSON of the context as received. `FA` and `FB` are as in D.3. The first two contexts accept the same formats and give the same result, and so do the last two; each pair has two different context hashes.
+
+```
+{"purpose":"example"}
+  716df5c010c67a09f059a47ec9bc56474cdc0edd42568f84b480549b789fd4d1
+{"accepted_policy_formats":[],"purpose":"example"}
+  6d4a115d5dfe0549ce67e67c6de534f36da17d9e3ac5c38292471838641dfde0
+{"accepted_policy_formats":["urn:example:policy-format:alpha:1","urn:example:policy-format:beta:1"],"purpose":"example"}
+  8ad69589b8effbcb94dac4f4316469184b67cd66344f907e40977c45420ba42d
+{"accepted_policy_formats":["urn:example:policy-format:beta:1","urn:example:policy-format:alpha:1"],"purpose":"example"}
+  82238bfb220867b04bacd8c4455fcfe6709221f2ac3ce3259cd9282ab731b028
+```

@@ -23,7 +23,8 @@ Use the RFC 9162 (Certificate Transparency v2) Merkle tree construction with exp
 
 Leaf data for tool entries: RFC 8785 canonical JSON of the tool descriptor (schema + description, sorted by tool name).  
 Leaf data for corpus documents: RFC 8785 canonical JSON of the document descriptor (hash + identifier + ingested_at).  
-Leaf data for composite policy sub-bundles (Section 3.2.2): the **raw digest bytes** of each sub-bundle hash, not the `sha256:`-prefixed hex string and not a JSON descriptor. Unlike the two above, this leaf carries no structured descriptor, because the ordering rule already fixes which sub-bundle each leaf is.
+Leaf data for composite policy sub-bundles (Section 3.2.2): the **raw digest bytes** of each sub-bundle hash, not the `sha256:`-prefixed hex string and not a JSON descriptor. Unlike the two above, this leaf carries no structured descriptor, because the ordering rule already fixes which sub-bundle each leaf is.  
+Leaf data for a labeled composite (Section 3.2.2, when a component is `other`): the component identifier as ASCII bytes, one `0x00` byte, then the raw digest bytes. Leaves are sorted by identifier bytes. A composite of enumerated languages only keeps the unlabeled leaf above. <!-- CHANGED: ISSUE-563 - labeled composite leaf -->
 
 ## Rationale
 
@@ -43,7 +44,7 @@ Leaf data for composite policy sub-bundles (Section 3.2.2): the **raw digest byt
 ## Consequences
 
 - The `0x00` prefix on leaf nodes and `0x01` prefix on internal nodes are mandatory. The executable reference control is `tests/test_am_crypto.py::test_merkle_domain_separation` (run from `python/`).
-- Leaf ordering must be deterministic: tool entries sorted by `tool_id` (lexicographic, Unicode code point order, same as RFC 8785 key ordering). Corpus documents sorted by `document_id`. Composite policy sub-bundles sorted by policy language identifier (`cedar`, `rego`, `yaml-agt`), per Section 3.2.2.
+- Leaf ordering must be deterministic: tool entries sorted by `tool_id` (lexicographic, Unicode code point order, same as RFC 8785 key ordering). Corpus documents sorted by `document_id`. Composite policy sub-bundles sorted by policy language identifier (`cedar`, `rego`, `yaml-agt`), per Section 3.2.2. Labeled composite components sorted by identifier bytes.
 - Empty trees (no tools, no corpus documents) are represented by the SHA-256 of the empty string: `sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 
 ## References

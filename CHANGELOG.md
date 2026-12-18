@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+### Added
+
+- **[Spec]** Policy bundles in formats other than Cedar, Rego and AGT YAML
+  (#563), introduced in manifest version `0.3`. `policy_language: "other"`
+  with a required `policy_format` (an absolute URI, compared byte for byte,
+  never dereferenced) binds the bundle's own deterministic serialization by
+  its hash. A composite with an `other` component carries labeled
+  `components`, and its root is an RFC 9162 tree over `id || 0x00 ||
+  raw_digest` leaves sorted by `id`; composites of enumerated languages keep
+  the existing encoding. `verification_context.accepted_policy_formats` (in
+  the context hash, as received) decides which formats a relying party
+  accepts: an unaccepted format is `UNVERIFIABLE`, never `MATCH`.
+  `fields_verified.policy_bundle` gains `NOT_COMPARED` (bound, no runtime
+  value) and `UNVERIFIABLE`, both `INCOMPLETE` when the field is required,
+  with an order of precedence; results add `policy_bundle_components`, each
+  component `BOUND_NOT_MEASURED` until authenticated per-component runtime
+  evidence is defined. A delegation chain with constraints under a root that
+  binds no Cedar bundle is `INVALID`. Vectors in Appendix D.3 and D.4;
+  ADR-0003 gains the labeled leaf. Existing `0.2` manifests are unchanged.
+  The reference SDK follows in a separate change. Proposed by
+  @kironovlaziz-del; maintainer-carried by @imran-siddique on #563.
+
 ### Security
 
 - **[SDK]** Reject the cbor2 5.x break-marker singleton in COSE headers,
