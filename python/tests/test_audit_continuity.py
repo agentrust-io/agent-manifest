@@ -18,7 +18,17 @@ from agent_manifest._audit_continuity import (
     verify_continuity,
 )
 from agent_manifest._canonicalize import canonicalize
+from agent_manifest._cose import sign_cose_sign1
 from agent_manifest._merkle import MerkleTree
+from agent_manifest._signing import Ed25519Signer, generate_ed25519
+from agent_manifest._verify import (
+    FieldResult,
+    OverallResult,
+    RevocationStore,
+    VerificationContext,
+    _check_decision_trace,
+    verify_manifest,
+)
 
 UTC = timezone.utc
 
@@ -545,13 +555,30 @@ def _manifest_with_trace(root, entry_count, trace_type="hash-chained"):
 
 
 def _verify(manifest, context_kwargs):
-    from agent_manifest._verify import (
-        RevocationStore,
-        VerificationContext,
-        verify_manifest,
-    )
     return verify_manifest(manifest, VerificationContext(**context_kwargs),
                            RevocationStore())
+
+
+def _verify_signed(manifest, context_kwargs, *, envelope="json"):
+    """Verify a real JSON or COSE signature against a trusted issuer key."""
+    keypair = generate_ed25519()
+    issuer = "spiffe://trust.example/signing-authority"
+    manifest["issuer"] = issuer
+    if envelope == "cose":
+        manifest["version"] = "0.2"
+        signed_manifest = sign_cose_sign1(manifest, keypair)
+    else:
+        manifest["signature"] = Ed25519Signer(keypair).sign(manifest)
+        signed_manifest = manifest
+    context = {
+        "system_prompt_hash": "sha256:" + "a" * 64,
+        "policy_bundle_hash": "sha256:" + "b" * 64,
+        "model_version": "example-model-3",
+        "trusted_keys": {keypair.key_id: keypair.public_b64url()},
+        "trusted_key_issuers": {keypair.key_id: [issuer]},
+        **context_kwargs,
+    }
+    return verify_manifest(signed_manifest, VerificationContext(**context), RevocationStore())
 
 
 def test_verify_manifest_reports_extended_for_a_proven_advance():
@@ -583,6 +610,115 @@ def test_verify_manifest_matches_an_unmoved_chain():
     from agent_manifest._verify import FieldResult
     result = _verify(_manifest_with_trace(CHAIN_2, 2), {"audit_chain_root": CHAIN_2})
     assert result.fields_verified.decision_trace == FieldResult.MATCH
+
+
+@pytest.mark.parametrize("root, trace_type", [
+    (CHAIN_2, "hash-chained"),
+    (MERKLE_2, "merkle-log"),
+])
+@pytest.mark.parametrize("envelope", ["json", "cose"])
+def test_signed_unmoved_chain_does_not_require_an_entry_count(root, trace_type, envelope):
+    manifest = _manifest_with_trace(root, 2, trace_type)
+    manifest["artifacts"]["decision_trace"].pop("entry_count")
+    result = _verify_signed(manifest, {"audit_chain_root": root}, envelope=envelope)
+    assert result.signature_verified
+    assert result.fields_verified.decision_trace == FieldResult.MATCH
+    assert result.result == OverallResult.VALID
+
+
+@pytest.mark.parametrize("trace_type, signed_root, current_root", [
+    ("hash-chained", CHAIN_2, CHAIN_3),
+    ("merkle-log", MERKLE_2, MERKLE_3),
+])
+@pytest.mark.parametrize("envelope", ["json", "cose"])
+@pytest.mark.parametrize("include_signed_count", [False, True])
+def test_signed_grown_chain_uses_only_a_signed_entry_count(
+    trace_type, signed_root, current_root, envelope, include_signed_count,
+):
+    """A genuine append proof needs the checkpoint size bound by the issuer."""
+    leaves = _leaves(3)
+    evidence = {
+        "signed_tree_size": 2,
+        "current_tree_size": 3,
+        "signed_seq": 1,
+        "current_seq": 2,
+    }
+    if trace_type == "hash-chained":
+        evidence["appended_entry_leaves"] = [leaves[2].hex()]
+    else:
+        evidence["consistency_proof"] = [
+            node.hex() for node in _tree(leaves).consistency_proof(2)
+        ]
+    manifest = _manifest_with_trace(signed_root, 2, trace_type)
+    if not include_signed_count:
+        manifest["artifacts"]["decision_trace"].pop("entry_count")
+
+    result = _verify_signed(manifest, {
+        "audit_chain_root": current_root,
+        "audit_chain_continuity": evidence,
+    }, envelope=envelope)
+
+    assert result.signature_verified
+    assert result.fields_verified.decision_trace == (
+        FieldResult.EXTENDED if include_signed_count else FieldResult.MISMATCH
+    )
+    assert result.result == (
+        OverallResult.VALID if include_signed_count else OverallResult.MISMATCH
+    )
+    assert bool([m for m in result.mismatch_details if m.field == "decision_trace"]) == (
+        not include_signed_count
+    )
+
+
+@pytest.mark.parametrize("trace_type", ["hash-chained", "merkle-log"])
+@pytest.mark.parametrize("signed_count, signed_size", [(True, 1), (2.0, 2)])
+def test_changed_root_requires_an_exact_integer_signed_count(
+    trace_type, signed_count, signed_size,
+):
+    """Valid growth evidence cannot turn a non-integer count into a checkpoint."""
+    leaves = _leaves(3)
+    if trace_type == "hash-chained":
+        signed_root = "sha256:" + hash_chain_root(leaves[:signed_size]).hex()
+        current_root = "sha256:" + hash_chain_root(leaves[:signed_size + 1]).hex()
+        proof = {"appended_entry_leaves": [leaves[signed_size].hex()]}
+        verified_proof = {"appended_entry_leaves": [leaves[signed_size]]}
+    else:
+        signed_root = _tree(leaves[:signed_size]).root_hex()
+        current_tree = _tree(leaves[:signed_size + 1])
+        current_root = current_tree.root_hex()
+        nodes = current_tree.consistency_proof(signed_size)
+        proof = {"consistency_proof": [node.hex() for node in nodes]}
+        verified_proof = {"consistency_proof": nodes}
+
+    assert verify_continuity(
+        _cp(signed_root, signed_size, 1),
+        _cp(current_root, signed_size + 1, 2),
+        trace_type=trace_type,
+        **verified_proof,
+    ).accepted
+
+    mismatches = []
+    field = _check_decision_trace(
+        {
+            "audit_chain_root": signed_root,
+            "entry_count": signed_count,
+            "trace_type": trace_type,
+        },
+        VerificationContext(
+            audit_chain_root=current_root,
+            audit_chain_continuity={
+                "signed_tree_size": signed_size,
+                "current_tree_size": signed_size + 1,
+                "signed_seq": 1,
+                "current_seq": 2,
+                **proof,
+            },
+        ),
+        mismatches,
+        lambda *_args: pytest.fail("changed-root verification must not use the match path"),
+    )
+    assert field == FieldResult.MISMATCH
+    assert [m.field for m in mismatches] == ["decision_trace"]
 
 
 def test_continuity_anchored_at_a_size_the_issuer_never_signed_is_rejected():
