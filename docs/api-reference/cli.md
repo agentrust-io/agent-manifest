@@ -158,7 +158,8 @@ Options:
                                   --crl-path records (REVOC-003); without it every
                                   record in the file is trusted unauthenticated. See the
                                   command description above for the completeness caveat.
-  --public-key TEXT               Path to a trusted raw Ed25519 public key hex file
+  --public-key TEXT               Path to a trusted raw public key hex file (repeatable
+                                  for hybrid COSE_Sign)
   --authorized-issuer ISSUER      Issuer the --public-key key is authorized to sign for
                                   (spec 5.3.3, repeatable). Without it the result is
                                   UNVERIFIABLE, never VALID
