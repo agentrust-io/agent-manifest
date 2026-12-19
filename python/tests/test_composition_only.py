@@ -142,3 +142,20 @@ def test_composition_only_verifies_as_incomplete_with_declared_not_bound_fields(
     assert result.fields_verified.system_prompt == FieldResult.MATCH
     assert result.fields_verified.model_identity == FieldResult.NOT_BOUND
     assert result.mismatch_details == []
+
+
+def test_composition_only_incomplete_warning_does_not_claim_valid() -> None:
+    manifest = composition_manifest()
+    key = generate_ed25519()
+    manifest["signature"] = Ed25519Signer(key).sign(manifest)
+    result = verify_manifest(
+        manifest,
+        VerificationContext(
+            trusted_keys={key.key_id: key.public_b64url()},
+            trusted_key_issuers={key.key_id: ["spiffe://trust.example/issuer/ci"]},
+        ),
+        RevocationStore(),
+    )
+    assert result.result == OverallResult.INCOMPLETE
+    assert any("artifact bindings NOT verified" in w for w in result.warnings)
+    assert not any("VALID reflects signature only" in w for w in result.warnings)
