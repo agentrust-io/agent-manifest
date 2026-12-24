@@ -165,3 +165,20 @@ def test_composition_only_distinguishes_unbound_and_uncompared(strict) -> None:
     assert result.fields_verified.tool_manifest == FieldResult.NOT_BOUND
     assert result.fields_verified.decision_trace == FieldResult.NOT_BOUND
     assert result.mismatch_details == []
+
+
+def test_composition_only_incomplete_warning_does_not_claim_valid() -> None:
+    manifest = composition_manifest()
+    key = generate_ed25519()
+    manifest["signature"] = Ed25519Signer(key).sign(manifest)
+    result = verify_manifest(
+        manifest,
+        VerificationContext(
+            trusted_keys={key.key_id: key.public_b64url()},
+            trusted_key_issuers={key.key_id: ["spiffe://trust.example/issuer/ci"]},
+        ),
+        RevocationStore(),
+    )
+    assert result.result == OverallResult.INCOMPLETE
+    assert any("artifact bindings NOT verified" in w for w in result.warnings)
+    assert not any("VALID reflects signature only" in w for w in result.warnings)

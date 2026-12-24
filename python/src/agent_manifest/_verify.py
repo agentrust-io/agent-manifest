@@ -656,7 +656,7 @@ def _check_decision_trace(
     running_root = context.audit_chain_root
     if signed_root is None or running_root is None:
         # Unbound, or bound with nothing to compare against: the inner _check
-        # owns NOT_BOUND and the strict_artifact_verification bookkeeping.
+        # owns NOT_BOUND / NOT_COMPARED and the strict verification bookkeeping.
         return check("decision_trace", signed_root, running_root)
     if isinstance(running_root, str) and running_root.isascii() and hmac.compare_digest(signed_root, running_root):
         return FieldResult.MATCH
@@ -893,11 +893,15 @@ def verify_manifest(
         result.result = OverallResult.REVOKED
         return result
 
-    # --- Validity-window check (spec 5.3: issued_at <= now < expires_at)
+    # --- Validity-window check (spec 3.1 / 5.3: issued_at <= now < expires_at,
+    # and expires_at >= issued_at + 1 hour even when legacy nested omissions
+    # skipped Manifest._validate_expiry_window)
     issued_at = manifest.get("issued_at")
     expires_at = manifest.get("expires_at")
     if issued_at and expires_at:
         try:
+            from datetime import timedelta
+
             issued = _parse_timestamp(issued_at)
             exp = _parse_timestamp(expires_at)
             now = datetime.now(timezone.utc)
@@ -911,6 +915,14 @@ def verify_manifest(
                 return result
             if exp <= now:
                 result.result = OverallResult.EXPIRED
+                return result
+            if exp - issued < timedelta(hours=1):
+                result.result = OverallResult.MISMATCH
+                result.mismatch_details = [MismatchDetail(
+                    field="validity.expires_at",
+                    expected_hash="<expires_at at least 1 hour after issued_at>",
+                    actual_hash=f"<issued_at={issued_at} expires_at={expires_at}>",
+                )]
                 return result
         except (ValueError, AttributeError):
             # Fail closed. These strings are inside the signing pre-image, so an
@@ -1788,10 +1800,16 @@ def verify_manifest(
     # A signature-only VALID means the manifest is authentic, not that the
     # running artifacts match what it bound (VERIFY-001).
     if unverified_bound:
+        suffix = (
+            "; VALID reflects signature only"
+            if result.result == OverallResult.VALID
+            else ""
+        )
         result.warnings.append(
             "artifact bindings NOT verified (no runtime hashes provided for "
             + ", ".join(sorted(unverified_bound))
-            + "); VALID reflects signature only"
+            + ")"
+            + suffix
         )
 
     return result
