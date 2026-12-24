@@ -4,6 +4,19 @@
 
 ### Security
 
+- **[SDK]** Reject the cbor2 5.x break-marker singleton in COSE headers,
+  including the decode-only and signature-verification paths. Valid envelopes
+  retain their existing signature and digest semantics.
+- **[SPEC][SDK] BREAKING:** Audit-chain continuity now requires the issuer-signed
+  `decision_trace.entry_count` as an exact integer before reporting `EXTENDED`
+  for a changed `audit_chain_root`. A manifest issued without that count whose
+  chain has since grown previously could verify as `VALID` using a runtime-supplied
+  checkpoint size; it now returns `MISMATCH`. Issuers needing changed-root
+  verification must reissue a signed manifest with the signing-time count.
+  An exact-root match still works without the count, and valid hash-chain and
+  Merkle proofs with a signed count retain their acceptance path. Section
+  3.2.7.1 states this conditional rule.
+
 - **[SDK]** `verify_cose_manifest()` now rejects a hybrid `COSE_Sign` that
   does not carry both the Ed25519 and ML-DSA-65 signer entries, regardless
   of the declared `crypto_profile`. Previously, removing either signer from

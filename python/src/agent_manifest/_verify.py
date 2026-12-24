@@ -330,9 +330,9 @@ class AuditChainContinuity(BaseModel):
     JSON-serializable over the Section 5.1 endpoint.
     """
 
-    # Chain state at manifest signing time, as served by the runtime. Both
-    # MUST agree with decision_trace.audit_chain_root / entry_count when the
-    # manifest carries them; a disagreement is discontinuity, not a hint.
+    # The runtime reports the signing-time size here. For a changed root,
+    # the issuer-signed decision_trace.entry_count must be present and equal
+    # this size; the running root is supplied separately in VerificationContext.
     signed_tree_size: int = Field(ge=0)
     current_tree_size: int = Field(ge=0)
     signed_seq: int = Field(default=0, ge=0)
@@ -645,10 +645,10 @@ def _check_decision_trace(
       MATCH      roots identical - the chain has not moved.
       EXTENDED   roots differ, and continuity evidence proves the signed root
                  is an append-only prefix of the running root.
-      MISMATCH   roots differ with no proof, a failed proof, a rollback, or a
-                 stale checkpoint. Unchanged fail-closed behaviour: an
-                 unproven divergence is exactly the rebuilt-chain case
-                 Section 3.2.7 already requires a verifier to reject.
+      MISMATCH   roots differ with no signed count, no proof, a failed proof,
+                 a rollback, or a stale checkpoint. An unproven divergence is
+                 the rebuilt-chain case Section 3.2.7 requires a verifier to
+                 reject.
     """
     signed_root = dt.get("audit_chain_root")
     running_root = context.audit_chain_root
@@ -669,10 +669,10 @@ def _check_decision_trace(
         return FieldResult.MISMATCH
 
     signed_count = dt.get("entry_count")
-    if signed_count is not None and signed_count != continuity.signed_tree_size:
-        # entry_count is the only size the issuer signed. If the runtime
-        # reports a different signed size, the proof is being anchored at a
-        # position the manifest never committed to.
+    if type(signed_count) is not int or signed_count != continuity.signed_tree_size:
+        # entry_count is the only size the issuer signed. Without an exact
+        # integer, or when the runtime reports a different signed size, the
+        # proof is anchored at a position the manifest never committed to.
         mismatches.append(MismatchDetail(
             field="decision_trace",
             expected_hash=signed_root,
@@ -891,11 +891,15 @@ def verify_manifest(
         result.result = OverallResult.REVOKED
         return result
 
-    # --- Validity-window check (spec 5.3: issued_at <= now < expires_at)
+    # --- Validity-window check (spec 3.1 / 5.3: issued_at <= now < expires_at,
+    # and expires_at >= issued_at + 1 hour even when legacy nested omissions
+    # skipped Manifest._validate_expiry_window)
     issued_at = manifest.get("issued_at")
     expires_at = manifest.get("expires_at")
     if issued_at and expires_at:
         try:
+            from datetime import timedelta
+
             issued = _parse_timestamp(issued_at)
             exp = _parse_timestamp(expires_at)
             now = datetime.now(timezone.utc)
@@ -909,6 +913,14 @@ def verify_manifest(
                 return result
             if exp <= now:
                 result.result = OverallResult.EXPIRED
+                return result
+            if exp - issued < timedelta(hours=1):
+                result.result = OverallResult.MISMATCH
+                result.mismatch_details = [MismatchDetail(
+                    field="validity.expires_at",
+                    expected_hash="<expires_at at least 1 hour after issued_at>",
+                    actual_hash=f"<issued_at={issued_at} expires_at={expires_at}>",
+                )]
                 return result
         except (ValueError, AttributeError):
             # Fail closed. These strings are inside the signing pre-image, so an
@@ -1784,10 +1796,16 @@ def verify_manifest(
     # A signature-only VALID means the manifest is authentic, not that the
     # running artifacts match what it bound (VERIFY-001).
     if unverified_bound:
+        suffix = (
+            "; VALID reflects signature only"
+            if result.result == OverallResult.VALID
+            else ""
+        )
         result.warnings.append(
             "artifact bindings NOT verified (no runtime hashes provided for "
             + ", ".join(sorted(unverified_bound))
-            + "); VALID reflects signature only"
+            + ")"
+            + suffix
         )
 
     return result
