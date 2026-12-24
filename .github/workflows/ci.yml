@@ -145,7 +145,7 @@ jobs:
         # without PYSEC-2026-3552. Installed alongside, AGT drags
         # cryptography back under that floor. Its own venv, past a stale
         # ceiling; the lock is compiled with an override so the scanner runs
-        # against 50.x. See requirements/agt-overrides.txt.
+        # against 50.0 and later. See requirements/agt-overrides.txt.
         run: |
           python -m venv .agt-venv
           # --no-deps because the lock already lists every transitive
