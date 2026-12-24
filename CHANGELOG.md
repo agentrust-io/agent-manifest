@@ -62,7 +62,7 @@
 ### Changed
 
 - **[SDK]** Allow `cryptography` 51: the dependency range is now `>=42,<52`
-  (was `<51`). The pinned locks stay on 50.0.x.
+  (was `<51`), and the locks move to 51.0.1.
 
 - **[Docs/tests]** Reconcile the five reference conformance modules with pytest
   collection (233 parametrized cases), add a generated executable node-ID
