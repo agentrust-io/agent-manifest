@@ -136,9 +136,10 @@ Usage: manifest verify [OPTIONS] MANIFEST_FILE
   approver keys you trust with --approver-key. Without them an approval is
   UNVERIFIABLE and the manifest can never verify.
 
-  The signing key must also be authorized for the manifest's declared
-  issuer (spec 5.3.3). Name that issuer with --authorized-issuer; without
-  it the issuer check cannot run and the result is UNVERIFIABLE.
+  The signing keys (each --public-key) must also be authorized for the
+  manifest's declared issuer (spec 5.3.3). Name that issuer with
+  --authorized-issuer; without it the issuer check cannot run and the result
+  is UNVERIFIABLE.
 
   Example:
     manifest verify attested.json --crl-path revocations.jsonl
@@ -158,9 +159,12 @@ Options:
                                   --crl-path records (REVOC-003); without it every
                                   record in the file is trusted unauthenticated. See the
                                   command description above for the completeness caveat.
-  --public-key TEXT               Path to a trusted raw Ed25519 public key hex file
-  --authorized-issuer ISSUER      Issuer the --public-key key is authorized to sign for
-                                  (spec 5.3.3, repeatable). Without it the result is
+  --public-key TEXT               Path to a trusted raw public key hex file: Ed25519 (32
+                                  bytes), ML-DSA-65 (1952) or both joined as one hybrid
+                                  key (1984). Repeat it to trust an Ed25519 key and an
+                                  ML-DSA-65 key for a hybrid COSE_Sign
+  --authorized-issuer ISSUER      Issuer every --public-key key is authorized to sign
+                                  for (spec 5.3.3, repeatable). Without it the result is
                                   UNVERIFIABLE, never VALID
   --approver-key APPROVER_ID=PATH
                                   Trusted HITL approver key as approver_id=path to a raw

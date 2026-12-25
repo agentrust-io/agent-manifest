@@ -32,7 +32,12 @@ from ._auto_provider import select_provider
 from ._cose import COSE_MANIFEST_VERSION
 from ._providers import AttestationUnavailableError
 from ._revocation import CRLIntegrityError, FileCRL
-from ._signing import Ed25519Signer, ed25519_from_private_bytes, generate_ed25519
+from ._signing import (
+    _ML_DSA_65_PUBLIC_LEN,
+    Ed25519Signer,
+    ed25519_from_private_bytes,
+    generate_ed25519,
+)
 from ._types import ManifestId
 from ._verify import (
     HitlResult,
@@ -142,8 +147,36 @@ def _write(data: dict[str, Any], output: Optional[str]) -> None:
         click.echo(text)
 
 
-def _public_bytes_from_hex_file(path: str, label: str = "Public key") -> bytes:
-    """Load and validate a raw Ed25519 public key from a hex file."""
+_ED25519_PUBLIC_LEN = 32
+_ED25519_ONLY = {_ED25519_PUBLIC_LEN: "Ed25519"}
+_SIGNING_KEY_LENGTHS = {
+    _ED25519_PUBLIC_LEN: "Ed25519",
+    _ML_DSA_65_PUBLIC_LEN: "ML-DSA-65",
+    _ED25519_PUBLIC_LEN + _ML_DSA_65_PUBLIC_LEN: "hybrid",
+}
+
+
+def _key_length_message(allowed: dict[int, str], got: int) -> str:
+    if len(allowed) == 1:
+        ((length, name),) = allowed.items()
+        return f"{name} public key must be {length} bytes, got {got} bytes."
+    options = [f"{length} ({name})" for length, name in allowed.items()]
+    return (
+        f"Public key must be {', '.join(options[:-1])}, or {options[-1]} bytes, "
+        f"got {got} bytes."
+    )
+
+
+def _public_bytes_from_hex_file(
+    path: str,
+    label: str = "Public key",
+    allowed: dict[int, str] = _ED25519_ONLY,
+) -> bytes:
+    """Load a raw public key from a hex file and check its length.
+
+    ``allowed`` maps each accepted byte length to the algorithm it means; the
+    default is a raw Ed25519 key.
+    """
     key_path = Path(path).resolve()
     if not key_path.is_file():
         raise click.ClickException(
@@ -155,23 +188,56 @@ def _public_bytes_from_hex_file(path: str, label: str = "Public key") -> bytes:
         if any(ch.isspace() for ch in key_hex):
             raise ValueError("whitespace in hex key")
         public_bytes = bytes.fromhex(key_hex)
+    except OSError as exc:
+        raise click.ClickException(
+            f"{label} file could not be read: {exc.strerror or exc}"
+        )
     except (UnicodeDecodeError, ValueError):
         raise click.ClickException(f"{label} file does not contain valid hex data.")
 
-    if len(public_bytes) != 32:
-        raise click.ClickException(
-            f"Ed25519 public key must be 32 bytes, got {len(public_bytes)} bytes."
-        )
+    if len(public_bytes) not in allowed:
+        raise click.ClickException(_key_length_message(allowed, len(public_bytes)))
 
     return public_bytes
 
 
-def _trusted_key_from_public_hex(path: str) -> dict[str, str]:
-    """Load a raw Ed25519 public key hex file as verifier trusted_keys."""
-    public_bytes = _public_bytes_from_hex_file(path)
-    key_id = hashlib.sha256(public_bytes).hexdigest()
-    public_b64 = base64.urlsafe_b64encode(public_bytes).rstrip(b"=").decode()
-    return {key_id: public_b64}
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _trusted_keys_from_public_hex(paths: tuple[str, ...]) -> dict[str, str]:
+    """Load one or more raw public key hex files as verifier trusted_keys.
+
+    Each file is trusted under the SHA-256 of its bytes. A combined hybrid key
+    (the Ed25519 bytes followed by the ML-DSA-65 bytes) is also trusted as its
+    two parts, so one file verifies a COSE_Sign envelope as well as a v0.1
+    hybrid signature. Separate keys are never paired on the caller's behalf:
+    which Ed25519 key goes with which ML-DSA-65 key is a trust decision, so a
+    v0.1 hybrid signature, which names one combined key, needs that key.
+    """
+    keys: dict[str, str] = {}
+    parts: list[bytes] = []
+
+    for path in paths:
+        public_bytes = _public_bytes_from_hex_file(
+            path, allowed=_SIGNING_KEY_LENGTHS
+        )
+        key_id = hashlib.sha256(public_bytes).hexdigest()
+        if key_id in keys:
+            raise click.ClickException(
+                f"--public-key given more than once for key_id {key_id}"
+            )
+        keys[key_id] = _b64url(public_bytes)
+        if len(public_bytes) == _ED25519_PUBLIC_LEN + _ML_DSA_65_PUBLIC_LEN:
+            parts += [
+                public_bytes[:_ED25519_PUBLIC_LEN],
+                public_bytes[_ED25519_PUBLIC_LEN:],
+            ]
+
+    for part in parts:
+        keys.setdefault(hashlib.sha256(part).hexdigest(), _b64url(part))
+
+    return keys
 
 
 def _approver_public_keys(specs: tuple[str, ...]) -> dict[str, str]:
@@ -460,9 +526,15 @@ def attest(manifest_file: str, provider: str, level: int, output: Optional[str])
          "without it every record in the file is trusted unauthenticated. See "
          "the command description above for the completeness caveat.",
 )
-@click.option("--public-key", default=None, help="Path to a trusted raw Ed25519 public key hex file")
+@click.option(
+    "--public-key",
+    multiple=True,
+    help="Path to a trusted raw public key hex file: Ed25519 (32 bytes), "
+         "ML-DSA-65 (1952) or both joined as one hybrid key (1984). Repeat it "
+         "to trust an Ed25519 key and an ML-DSA-65 key for a hybrid COSE_Sign",
+)
 @click.option("--authorized-issuer", multiple=True, metavar="ISSUER",
-              help="Issuer the --public-key key is authorized to sign for (spec "
+              help="Issuer every --public-key key is authorized to sign for (spec "
                    "5.3.3, repeatable). Without it the result is UNVERIFIABLE, "
                    "never VALID")
 @click.option("--approver-key", multiple=True, metavar="APPROVER_ID=PATH",
@@ -489,7 +561,7 @@ def verify(
     enforce_attestation: bool,
     crl_path: Optional[str],
     crl_trusted_key: Optional[str],
-    public_key: Optional[str],
+    public_key: tuple[str, ...],
     authorized_issuer: tuple[str, ...],
     approver_key: tuple[str, ...],
     require_transparency: bool,
@@ -528,9 +600,10 @@ def verify(
     UNVERIFIABLE and the manifest can never verify.
 
     
-    The signing key must also be authorized for the manifest's declared
-    issuer (spec 5.3.3). Name that issuer with --authorized-issuer; without
-    it the issuer check cannot run and the result is UNVERIFIABLE.
+    The signing keys (each --public-key) must also be authorized for the
+    manifest's declared issuer (spec 5.3.3). Name that issuer with
+    --authorized-issuer; without it the issuer check cannot run and the result
+    is UNVERIFIABLE.
 
     
     Example:
@@ -546,7 +619,7 @@ def verify(
         raise click.ClickException("--authorized-issuer requires --public-key.")
 
     subject = _load_manifest_or_envelope(manifest_file)
-    trusted_keys = _trusted_key_from_public_hex(public_key) if public_key else {}
+    trusted_keys = _trusted_keys_from_public_hex(public_key) if public_key else {}
     ctx = VerificationContext(
         enforce_hitl=enforce_hitl,
         enforce_attestation=enforce_attestation,
