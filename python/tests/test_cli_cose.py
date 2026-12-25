@@ -6,6 +6,8 @@ signs and verifies the same way regardless of which envelope applies.
 """
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import cbor2
 import pytest
@@ -179,3 +181,139 @@ def test_the_round_trip_is_reproducible(workspace):
     run("sign", draft, "--key", workspace / "key.hex", "-o", first)
     run("sign", draft, "--key", workspace / "key.hex", "-o", second)
     assert first.read_bytes() == second.read_bytes()
+
+
+# Issue #592: more than one --public-key, so a hybrid COSE_Sign can be verified.
+ISSUER = "spiffe://trust.example/signing-authority"
+
+
+@pytest.fixture
+def hybrid(workspace):
+    """A hybrid COSE_Sign envelope, and the public keys that signed it as hex files."""
+    from agent_manifest._cose import sign_cose_sign_hybrid
+    from agent_manifest._signing import (
+        AlgorithmUnavailableError,
+        HybridKeyPair,
+        generate_ml_dsa65,
+    )
+
+    try:
+        pq = generate_ml_dsa65()
+    except AlgorithmUnavailableError:
+        pytest.skip("ML-DSA-65 backend unavailable")
+    pair = HybridKeyPair(ed25519=KP, ml_dsa65=pq)
+    envelope = sign_cose_sign_hybrid(manifest(crypto_profile="post-quantum"), pair)
+    (workspace / "hybrid.cose").write_bytes(envelope)
+    (workspace / "pq.hex").write_text(pq.public_key_bytes.hex())
+    (workspace / "combined.hex").write_text(
+        (KP.public_bytes + pq.public_key_bytes).hex()
+    )
+    return SimpleNamespace(dir=workspace, pair=pair)
+
+
+def verify_with_keys(subject, *key_files):
+    out = subject.parent / "result.json"
+    args = ["verify", subject, "--authorized-issuer", ISSUER, "--signature-only", "-o", out]
+    for key_file in key_files:
+        args += ["--public-key", key_file]
+    result = run(*args)
+    payload = json.loads(out.read_text()) if out.exists() else None
+    out.unlink(missing_ok=True)
+    return result, payload
+
+
+def test_verify_accepts_the_two_keys_of_a_hybrid_cose_sign(hybrid):
+    result, payload = verify_with_keys(
+        hybrid.dir / "hybrid.cose", hybrid.dir / "pub.hex", hybrid.dir / "pq.hex"
+    )
+    assert result.exit_code == 0, result.output
+    assert payload["result"] == "VALID"
+    assert payload["signature_verified"] is True
+
+
+def test_verify_accepts_a_combined_hybrid_key_file(hybrid):
+    result, payload = verify_with_keys(
+        hybrid.dir / "hybrid.cose", hybrid.dir / "combined.hex"
+    )
+    assert result.exit_code == 0, result.output
+    assert payload["result"] == "VALID"
+
+
+@pytest.mark.parametrize("key_file", ["pub.hex", "pq.hex"])
+def test_one_component_key_alone_does_not_verify_a_hybrid_cose_sign(hybrid, key_file):
+    result, payload = verify_with_keys(hybrid.dir / "hybrid.cose", hybrid.dir / key_file)
+    assert result.exit_code == 1
+    assert payload["result"] == "MISMATCH"
+    assert payload["signature_verified"] is False
+
+
+def test_a_v01_hybrid_manifest_needs_the_combined_key(hybrid):
+    """Separate keys are not paired on the caller's behalf, so a v0.1 hybrid
+    signature, which names one combined key, verifies only against that key."""
+    from agent_manifest._signing import HybridSigner
+
+    signed = manifest("0.1", crypto_profile="post-quantum")
+    signed["signature"] = HybridSigner(hybrid.pair).sign(signed)
+    path = hybrid.dir / "hybrid_v01.json"
+    path.write_text(json.dumps(signed))
+
+    result, payload = verify_with_keys(path, hybrid.dir / "combined.hex")
+    assert result.exit_code == 0, result.output
+    assert payload["result"] == "VALID"
+
+    result, payload = verify_with_keys(path, hybrid.dir / "pub.hex", hybrid.dir / "pq.hex")
+    assert result.exit_code == 1
+    assert payload["result"] != "VALID"
+
+
+def test_a_public_key_given_twice_is_refused(hybrid):
+    result, _ = verify_with_keys(
+        hybrid.dir / "hybrid.cose", hybrid.dir / "pub.hex", hybrid.dir / "pub.hex"
+    )
+    assert result.exit_code != 0
+    assert "--public-key given more than once" in result.output
+
+
+def test_a_missing_public_key_file_is_refused(hybrid):
+    result, _ = verify_with_keys(hybrid.dir / "hybrid.cose", hybrid.dir / "missing.hex")
+    assert result.exit_code != 0
+    assert "Public key file not found" in result.output
+
+
+def test_a_public_key_of_the_wrong_length_is_refused(hybrid):
+    wrong = hybrid.dir / "wrong_length.hex"
+    wrong.write_text("aa" * 48)
+    result, _ = verify_with_keys(hybrid.dir / "hybrid.cose", wrong)
+    assert result.exit_code != 0
+    assert (
+        "Public key must be 32 (Ed25519), 1952 (ML-DSA-65), or 1984 (hybrid) "
+        "bytes, got 48 bytes." in result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("flags", "label"),
+    [
+        (lambda key: ["--public-key", key], "Public key"),
+        (lambda key: ["--approver-key", f"approver={key}"], "Approver key"),
+    ],
+    ids=["public-key", "approver-key"],
+)
+def test_an_unreadable_key_file_is_a_clean_error(workspace, monkeypatch, flags, label):
+    draft = workspace / "draft.json"
+    draft.write_text(json.dumps(manifest()))
+    signed = workspace / "signed.cose"
+    run("sign", draft, "--key", workspace / "key.hex", "-o", signed)
+
+    real_read_text = Path.read_text
+
+    def deny(self, *args, **kwargs):
+        if self.name == "pub.hex":
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    result = run("verify", signed, *flags(workspace / "pub.hex"))
+    assert result.exit_code != 0
+    assert f"{label} file could not be read: Permission denied" in result.output
+    assert "Traceback" not in result.output

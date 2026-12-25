@@ -125,6 +125,20 @@ manifest verify signed.cose --public-key public.hex
 
 A `0.2` manifest is written as binary CBOR, so `sign` requires `--output` rather than writing to the terminal.
 
+### Verifying a hybrid signature
+
+A hybrid `COSE_Sign` envelope carries an Ed25519 signature and an ML-DSA-65 signature, and both must verify. Give `verify` one `--public-key` for each, naming the issuer they are authorized to sign for:
+
+```bash
+manifest verify hybrid.cose \
+  --public-key ed25519.hex --public-key ml-dsa-65.hex \
+  --authorized-issuer spiffe://example.org/issuer
+```
+
+Each key file holds one raw public key as hex, with no whitespace: 32 bytes for Ed25519, 1952 bytes for ML-DSA-65, or 1984 bytes for a combined key (the Ed25519 bytes followed by the ML-DSA-65 bytes). A combined file verifies the same envelope on its own. One key alone does not: with only the Ed25519 key or only the ML-DSA-65 key the result is `MISMATCH`.
+
+Separate keys are not paired for you. A hybrid signature in a `0.1` manifest names one combined key, so verify it with the combined key file. Every `--public-key` is authorized for every `--authorized-issuer` given.
+
 ## HTTP
 
 ```

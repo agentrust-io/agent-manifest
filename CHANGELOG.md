@@ -61,6 +61,15 @@
 
 ### Changed
 
+- **[SDK]** `manifest verify --public-key` is repeatable and also takes an
+  ML-DSA-65 key (1952 bytes) or a combined Ed25519 and ML-DSA-65 key (1984
+  bytes), so the CLI can verify a hybrid `COSE_Sign` envelope. One component
+  key alone still gives `MISMATCH`. Separate keys are not paired for the
+  caller: a `0.1` hybrid signature names one combined key, so it verifies
+  against the combined key file. A key file that cannot be read is now a CLI
+  error instead of a traceback, for `--public-key`, `--approver-key` and
+  `--crl-trusted-key`. Fixes #592.
+
 - **[Docs/tests]** Reconcile the five reference conformance modules with pytest
   collection (233 parametrized cases), add a generated executable node-ID
   inventory and CI drift check, and replace unresolved prose IDs in contributor
