@@ -144,6 +144,29 @@ def test_composition_only_verifies_as_incomplete_with_declared_not_bound_fields(
     assert result.mismatch_details == []
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_composition_only_distinguishes_unbound_and_uncompared(strict) -> None:
+    manifest = composition_manifest()
+    key = generate_ed25519()
+    manifest["signature"] = Ed25519Signer(key).sign(manifest)
+    result = verify_manifest(
+        manifest,
+        VerificationContext(
+            trusted_keys={key.key_id: key.public_b64url()},
+            trusted_key_issuers={key.key_id: [manifest["issuer"]]},
+            strict_artifact_verification=strict,
+        ),
+        RevocationStore(),
+    )
+    assert result.signature_verified is True
+    assert result.result == OverallResult.INCOMPLETE
+    assert result.fields_verified.system_prompt == FieldResult.NOT_COMPARED
+    assert result.fields_verified.policy_bundle == FieldResult.NOT_COMPARED
+    assert result.fields_verified.tool_manifest == FieldResult.NOT_BOUND
+    assert result.fields_verified.decision_trace == FieldResult.NOT_BOUND
+    assert result.mismatch_details == []
+
+
 def test_composition_only_incomplete_warning_does_not_claim_valid() -> None:
     manifest = composition_manifest()
     key = generate_ed25519()

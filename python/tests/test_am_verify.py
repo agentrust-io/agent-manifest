@@ -431,7 +431,7 @@ def test_tool_catalog_without_runtime_hash(wrong_root, strict):
         assert [d.field for d in r.mismatch_details] == ["tool_manifest.catalog_hash"]
     else:
         assert r.result == (OverallResult.INCOMPLETE if strict else OverallResult.VALID)
-        assert r.fields_verified.tool_manifest == FieldResult.NOT_BOUND
+        assert r.fields_verified.tool_manifest == FieldResult.NOT_COMPARED
         assert r.mismatch_details == []
 
 
@@ -718,6 +718,14 @@ def test_http_post_verify_with_trusted_keys_is_incomplete_without_runtime_eviden
     assert r.status_code == 200
     assert r.json()["result"] == "INCOMPLETE"
     assert r.json()["signature_verified"] is True
+    # Exercise the actual HTTP serializer, not only the Python enum.
+    body = r.json()
+    assert body["fields_verified"]["system_prompt"] == "NOT_COMPARED"
+    assert body["fields_verified"]["tool_manifest"] == "NOT_BOUND"
+    from agent_manifest import VerificationResult
+    parsed = VerificationResult.model_validate(body)
+    assert parsed.fields_verified.system_prompt is FieldResult.NOT_COMPARED
+    assert parsed.model_dump(mode="json") == body
 
 
 @require_fastapi
