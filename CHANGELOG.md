@@ -72,6 +72,17 @@
 - **[SDK]** Allow `cryptography` 51: the dependency range is now `>=42,<52`
   (was `<51`), and the locks move to 51.0.1.
 
+- **[SDK]** `manifest verify --public-key` is repeatable and also takes an
+  ML-DSA-65 key (1952 bytes) or a combined Ed25519 and ML-DSA-65 key (1984
+  bytes), so the CLI can verify a hybrid `COSE_Sign` envelope. A hybrid
+  `COSE_Sign` takes the two component keys, and a `0.1` hybrid signature, which
+  names one combined key, takes the combined key file. Keys are never paired or
+  split for the caller, so a combined file trusts only the combined key and an
+  Ed25519-only manifest does not verify against it, as in the SDK. One
+  component key alone gives `MISMATCH`. A key file that cannot be read is now a
+  CLI error instead of a traceback, for `--public-key`, `--approver-key` and
+  `--crl-trusted-key`. Fixes #592.
+
 - **[Docs/tests]** Reconcile the five reference conformance modules with pytest
   collection (233 parametrized cases), add a generated executable node-ID
   inventory and CI drift check, and replace unresolved prose IDs in contributor
