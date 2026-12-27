@@ -1,9 +1,10 @@
 # Dependency overrides applied when compiling requirements/agt.txt.
 #
 # agent-governance-toolkit-core declares cryptography>=46.0.7,<50.0. This
-# package requires >=42,<51, and 50.0.0 is the first release without
+# package requires >=42,<52, and 50.0.0 is the first release without
 # PYSEC-2026-3552 (PKCS#7 EnvelopedData Bleichenbacher oracle). AGT's ceiling is
-# stale rather than a real incompatibility, so the scanner runs against 50.x.
+# stale rather than a real incompatibility, so the scanner runs against 50.0
+# and later.
 #
 # This is deliberately an override, not a resolution: uv is told to ignore that
 # constraint. Recorded here, in a committed file, so the violation is reviewable
