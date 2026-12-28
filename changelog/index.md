@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **SPEC BREAKING:** Report bound artifacts with missing runtime values as `NOT_COMPARED`, distinct from `NOT_BOUND` (#590). Strict verification and composition-only results remain `INCOMPLETE`; signature-only warnings and internal consistency checks are preserved. Result consumers need to accept the additional `FieldResult` value.
+
 ### Security
 
 - **[SDK]** Reject the cbor2 5.x break-marker singleton in COSE headers, including the decode-only and signature-verification paths. Valid envelopes retain their existing signature and digest semantics.
