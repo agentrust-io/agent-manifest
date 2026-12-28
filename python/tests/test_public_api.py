@@ -91,10 +91,10 @@ def test_public_verify_roundtrip_valid_then_mismatch():
     assert mismatch.result == agent_manifest.OverallResult.MISMATCH
 
 
-def test_partial_context_leaves_unprovided_fields_not_bound():
+def test_partial_context_leaves_unprovided_fields_not_compared():
     # A verifier only checks what it can observe at runtime. With a partial
     # context (system prompt provided, policy bundle omitted), the unprovided
-    # field is reported NOT_BOUND rather than a mismatch, and the safe default
+    # field is reported NOT_COMPARED rather than a mismatch, and the safe default
     # makes the overall result INCOMPLETE.
     keypair = agent_manifest.generate_ed25519()
     manifest, sha_a, _sha_b = _signed_manifest(keypair)
@@ -109,4 +109,4 @@ def test_partial_context_leaves_unprovided_fields_not_bound():
         manifest, partial, agent_manifest.RevocationStore()
     )
     assert result.result == agent_manifest.OverallResult.INCOMPLETE
-    assert result.fields_verified.policy_bundle == agent_manifest.FieldResult.NOT_BOUND
+    assert result.fields_verified.policy_bundle == agent_manifest.FieldResult.NOT_COMPARED

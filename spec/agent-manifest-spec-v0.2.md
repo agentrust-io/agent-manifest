@@ -1371,6 +1371,8 @@ A service that receives no `challenge_nonce` returns a result without one, and a
 
 ### 5.2 Verification Result Schema
 
+<!-- CHANGED: #590 - distinguish a bound artifact with no runtime observation from an unbound artifact -->
+
 <!-- CHANGED: CRYPTO-008 - model_identity returns PROVIDER_ASSERTED when model_hash is null; SCHEMA F-13 - added error schemas and ATTESTATION_UNAVAILABLE result; SCHEMA F-14 - added INCOMPATIBLE_VERSION result; SCHEMA F-11 - fixed attestation_verified to JSON boolean; SPEC-12 - added evidence pack format note -->
 
 ```json
@@ -1383,14 +1385,14 @@ A service that receives no `challenge_nonce` returns a result without one, and a
   "result": "VALID | MISMATCH | EXPIRED | REVOKED | INCOMPLETE | ATTESTATION_UNAVAILABLE | INCOMPATIBLE_VERSION  -- REQUIRED",
   "attestation_verified": "<boolean>  -- REQUIRED",
   "fields_verified": {
-    "system_prompt": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "policy_bundle": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "tool_manifest": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "model_identity": "MATCH | PROVIDER_ASSERTED | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "rag_corpus": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "memory_baseline": "MATCH | MISMATCH | NOT_BOUND | EXPIRED  -- REQUIRED",
-    "decision_trace": "MATCH | EXTENDED | MISMATCH | NOT_BOUND  -- REQUIRED",
-    "supply_chain": "MATCH | MISMATCH | NOT_BOUND  -- REQUIRED",
+    "system_prompt": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "policy_bundle": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "tool_manifest": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "model_identity": "MATCH | PROVIDER_ASSERTED | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "rag_corpus": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "memory_baseline": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED | EXPIRED  -- REQUIRED",
+    "decision_trace": "MATCH | EXTENDED | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
+    "supply_chain": "MATCH | MISMATCH | NOT_BOUND | NOT_COMPARED  -- REQUIRED",
     "delegation_chain": "VALID | INVALID | NOT_PRESENT | UNVERIFIABLE  -- REQUIRED",
     "hitl_record": "APPROVED | EXPIRED | NOT_REQUIRED | MISSING | APPROVAL_INSUFFICIENT | INVALID | UNVERIFIABLE  -- REQUIRED"
   },
@@ -1417,6 +1419,8 @@ A service that receives no `challenge_nonce` returns a result without one, and a
   "verification_signature": "<Ed25519 | ML-DSA-65 signature by the attestation service>"
 }
 ```
+
+`NOT_COMPARED` means a binding is present, but no runtime value was supplied for comparison; it MUST NOT be treated as `MATCH` or as evidence that the binding is absent. A relying party MUST treat any unrecognized `fields_verified` value as not verified, never as a successful verification.
 
 `model_identity` returns `PROVIDER_ASSERTED` when `model_attestation_type` is `provider-asserted` (i.e., `model_hash` is null for API-deployed models), so verifiers have an explicit signal distinguishing hardware-rooted model identity from an operator assertion. See section 3.2.4.
 

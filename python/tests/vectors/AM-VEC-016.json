@@ -80,7 +80,7 @@
   "expected": {
     "result": "INCOMPLETE",
     "fields_verified": {
-      "tool_manifest": "NOT_BOUND"
+      "tool_manifest": "NOT_COMPARED"
     }
   }
 }

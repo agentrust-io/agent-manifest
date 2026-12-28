@@ -43,6 +43,22 @@ normalized out of the signed payload.
 
 ## Results
 
+For artifact fields, `NOT_COMPARED` means a binding exists but the caller did
+not supply a runtime value. It does not mean the artifact is unbound or matches.
+`NOT_BOUND` retains its meaning for absent bindings, including explicitly
+unbound composition-only artifacts and legacy incomplete bindings.
+
+With the default `strict_artifact_verification=True`, missing runtime values
+still make an otherwise valid full manifest `INCOMPLETE`. Explicitly opting out
+retains signature-only appraisal and its warning; a composition-only manifest
+remains `INCOMPLETE` in either mode. Internal consistency errors still report
+`MISMATCH` even without runtime evidence.
+
+Compatibility: consumers that enumerate `FieldResult` or deserialize verification
+results need to accept the new `NOT_COMPARED` value. Existing signed manifest
+bytes and signatures are unchanged. This SDK result distinguishes unavailable
+runtime observations; it does not establish permission to execute an agent.
+
 ::: agent_manifest._verify.VerificationResult
 
 ::: agent_manifest._verify.OverallResult

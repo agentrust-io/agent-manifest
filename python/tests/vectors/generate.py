@@ -844,7 +844,7 @@ def build() -> list[dict[str, Any]]:
     vectors.append(_vector(
         "AM-VEC-016", "Bound tool_manifest with no runtime hash is INCOMPLETE in strict mode.",
         ["5.3"], m, base_context(strict_artifact_verification=True),
-        {"result": "INCOMPLETE", "fields_verified": {"tool_manifest": "NOT_BOUND"}},
+        {"result": "INCOMPLETE", "fields_verified": {"tool_manifest": "NOT_COMPARED"}},
     ))
 
     # 017 - attestation enforced but no attestation block present
