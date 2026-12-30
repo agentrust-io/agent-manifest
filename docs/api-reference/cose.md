@@ -135,9 +135,9 @@ manifest verify hybrid.cose \
   --authorized-issuer spiffe://example.org/issuer
 ```
 
-Each key file holds one raw public key as hex, with no whitespace: 32 bytes for Ed25519, 1952 bytes for ML-DSA-65, or 1984 bytes for a combined key (the Ed25519 bytes followed by the ML-DSA-65 bytes). A combined file verifies the same envelope on its own. One key alone does not: with only the Ed25519 key or only the ML-DSA-65 key the result is `MISMATCH`.
+Each key file holds one raw public key as hex, with no whitespace: 32 bytes for Ed25519, 1952 bytes for ML-DSA-65, or 1984 bytes for a combined key (the Ed25519 bytes followed by the ML-DSA-65 bytes). One key alone does not verify a hybrid `COSE_Sign`: with only the Ed25519 key or only the ML-DSA-65 key the result is `MISMATCH`.
 
-Separate keys are not paired for you. A hybrid signature in a `0.1` manifest names one combined key, so verify it with the combined key file. Every `--public-key` is authorized for every `--authorized-issuer` given.
+Keys are never paired or split for you. A combined file is trusted only as the combined key, so it does not verify a hybrid `COSE_Sign` on its own, and an Ed25519-only manifest does not verify against it, as in the SDK. A hybrid signature in a `0.1` manifest names one combined key, so verify it with the combined key file. Every `--public-key` is authorized for every `--authorized-issuer` given.
 
 ## HTTP
 

@@ -208,15 +208,16 @@ def _b64url(raw: bytes) -> str:
 def _trusted_keys_from_public_hex(paths: tuple[str, ...]) -> dict[str, str]:
     """Load one or more raw public key hex files as verifier trusted_keys.
 
-    Each file is trusted under the SHA-256 of its bytes. A combined hybrid key
-    (the Ed25519 bytes followed by the ML-DSA-65 bytes) is also trusted as its
-    two parts, so one file verifies a COSE_Sign envelope as well as a v0.1
-    hybrid signature. Separate keys are never paired on the caller's behalf:
-    which Ed25519 key goes with which ML-DSA-65 key is a trust decision, so a
-    v0.1 hybrid signature, which names one combined key, needs that key.
+    Each file is trusted under the SHA-256 of its bytes and nothing else. A
+    combined hybrid key (the Ed25519 bytes followed by the ML-DSA-65 bytes) is
+    trusted only as that combined key, never as its two halves, so a classical
+    Ed25519 signature cannot verify against it: that matches the SDK. Keys are
+    never paired or split on the caller's behalf, because which Ed25519 key goes
+    with which ML-DSA-65 key is a trust decision. A hybrid COSE_Sign therefore
+    takes the two component keys, and a v0.1 hybrid signature, which names one
+    combined key, takes the combined key file.
     """
     keys: dict[str, str] = {}
-    parts: list[bytes] = []
 
     for path in paths:
         public_bytes = _public_bytes_from_hex_file(
@@ -228,14 +229,6 @@ def _trusted_keys_from_public_hex(paths: tuple[str, ...]) -> dict[str, str]:
                 f"--public-key given more than once for key_id {key_id}"
             )
         keys[key_id] = _b64url(public_bytes)
-        if len(public_bytes) == _ED25519_PUBLIC_LEN + _ML_DSA_65_PUBLIC_LEN:
-            parts += [
-                public_bytes[:_ED25519_PUBLIC_LEN],
-                public_bytes[_ED25519_PUBLIC_LEN:],
-            ]
-
-    for part in parts:
-        keys.setdefault(hashlib.sha256(part).hexdigest(), _b64url(part))
 
     return keys
 
@@ -530,8 +523,9 @@ def attest(manifest_file: str, provider: str, level: int, output: Optional[str])
     "--public-key",
     multiple=True,
     help="Path to a trusted raw public key hex file: Ed25519 (32 bytes), "
-         "ML-DSA-65 (1952) or both joined as one hybrid key (1984). Repeat it "
-         "to trust an Ed25519 key and an ML-DSA-65 key for a hybrid COSE_Sign",
+         "ML-DSA-65 (1952) or both joined as one hybrid key (1984), which is "
+         "trusted only as that combined key. Repeat it to trust an Ed25519 key "
+         "and an ML-DSA-65 key for a hybrid COSE_Sign",
 )
 @click.option("--authorized-issuer", multiple=True, metavar="ISSUER",
               help="Issuer every --public-key key is authorized to sign for (spec "

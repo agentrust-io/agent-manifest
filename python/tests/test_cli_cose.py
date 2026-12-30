@@ -231,12 +231,32 @@ def test_verify_accepts_the_two_keys_of_a_hybrid_cose_sign(hybrid):
     assert payload["signature_verified"] is True
 
 
-def test_verify_accepts_a_combined_hybrid_key_file(hybrid):
+def test_a_combined_hybrid_key_file_does_not_verify_a_cose_sign_on_its_own(hybrid):
+    """A hybrid COSE_Sign names its two component keys, and a combined file is
+    trusted only as the combined key, so it is not enough for this envelope."""
     result, payload = verify_with_keys(
         hybrid.dir / "hybrid.cose", hybrid.dir / "combined.hex"
     )
-    assert result.exit_code == 0, result.output
-    assert payload["result"] == "VALID"
+    assert result.exit_code == 1
+    assert payload["result"] != "VALID"
+    assert payload["signature_verified"] is False
+
+
+def test_a_combined_hybrid_key_file_does_not_verify_a_classical_signature(hybrid):
+    """The Ed25519 half of a combined key is not trusted by itself, so an
+    Ed25519-only manifest cannot pass as hybrid. The SDK refuses it the same way."""
+    draft = hybrid.dir / "draft.json"
+    draft.write_text(json.dumps(manifest()))
+    classical = hybrid.dir / "classical.cose"
+    assert run("sign", draft, "--key", hybrid.dir / "key.hex", "-o", classical).exit_code == 0
+
+    alone, alone_payload = verify_with_keys(classical, hybrid.dir / "pub.hex")
+    assert (alone.exit_code, alone_payload["result"]) == (0, "VALID")
+
+    result, payload = verify_with_keys(classical, hybrid.dir / "combined.hex")
+    assert result.exit_code == 1
+    assert payload["result"] != "VALID"
+    assert payload["signature_verified"] is False
 
 
 @pytest.mark.parametrize("key_file", ["pub.hex", "pq.hex"])

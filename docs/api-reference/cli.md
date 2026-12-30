@@ -161,8 +161,9 @@ Options:
                                   command description above for the completeness caveat.
   --public-key TEXT               Path to a trusted raw public key hex file: Ed25519 (32
                                   bytes), ML-DSA-65 (1952) or both joined as one hybrid
-                                  key (1984). Repeat it to trust an Ed25519 key and an
-                                  ML-DSA-65 key for a hybrid COSE_Sign
+                                  key (1984), which is trusted only as that combined
+                                  key. Repeat it to trust an Ed25519 key and an ML-
+                                  DSA-65 key for a hybrid COSE_Sign
   --authorized-issuer ISSUER      Issuer every --public-key key is authorized to sign
                                   for (spec 5.3.3, repeatable). Without it the result is
                                   UNVERIFIABLE, never VALID
